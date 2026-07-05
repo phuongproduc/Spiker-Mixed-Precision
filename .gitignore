@@ -1,90 +1,29 @@
-# File that determines the positioning of directories and files inside
-# the current directory
-.DS_Store
+# ==========================================
+# 1. Các file tài liệu CẦN GIỮ (Đã xóa khỏi đây để Git theo dõi)
+# ==========================================
 
-# Directory containing the bytecode precompiled files
-__pycache__
+# ==========================================
+# 2. File cấu hình và Cache của AI trợ lý (Local)
+# ==========================================
+.ai/
+.claude/
 
-# Report files and similar
-*.txt
-*.in
-*.out
+# ==========================================
+# 3. Môi trường ảo & File rác Python
+# ==========================================
+.venv/
+**/__pycache__/
+*.pyc
 
-# Plots and figures
-*.svg
-*.png
+# ==========================================
+# 4. Thư mục Build phần cứng / Thư viện phần mềm
+# ==========================================
+spiker/build/
+spiker/spikerplus.egg-info/
 
-# Numpy arrays
-*.npy
-*.pt
-*.pkl
-
-# Vivado simulation files
-*.jou
-*.log
-*.pb
-*.dir
-*.str
-*.cache
-*.hw
-*.ip_user_files
-*.sim
-*.xpr
-*.runs
-*.zip
-*.srcs
-*.gen
-.Xil
-*.rpx
-*.debug
-*.wcfg
-
-# Ghdl files
-*.cf
-
-# Files on iCloud
-*.icloud
-
-# Temporary files
-tmp.*
-
-# Vim config or temporary files
-*.swp
-tags
-
-# Singularity images
-*.sif
-
-# Screen log files
-screenlog.*
-*log*
-
-# Datasets
-*.gz
-*.h5*
-*.wav
-
-# MNIST dataset files
-t10k-images-idx3-ubyte
-t10k-labels-idx1-ubyte
-train-images-idx3-ubyte
-train-labels-idx1-ubyte
-
-# Generated VHDL and verilog
-*.vhd
-*.v
-
-# Memory initialization files
-*.coe
-*.mem
-*.mif
-*.tmp
-
-# Tool Command Language scripts
-*.tcl
-
-# Python package generated files
-*.egg-info
-lib*
-bdist*
-*.whl
+# ==========================================
+# 5. Dataset nặng & Trọng số mô hình (Weights)
+# ==========================================
+Mnist/
+SpikerMnist_MixedPrecision/
+snn_mnist.pt

@@ -1,3 +1,5 @@
+import re
+import json
 from math import log2
 import torch
 import numpy as np
@@ -5,139 +7,203 @@ import numpy as np
 from .vhdl.layer import Layer
 from .vhdl.network import Network, FullAccelerator
 
+
+# ---------------------------------------------------------------------------
+# Helper – giống với optimizer.py, tránh import vòng
+# ---------------------------------------------------------------------------
+
+def _layer_key(name: str) -> str:
+    """
+    Trả về 'layer_N' từ tên internal như 'lif1', 'fc2', 'syn3' ...
+
+    net_builder đặt tên theo quy tắc:
+        net_dict["layer_N"]  →  internal idx = N + 1
+        →  "fc(N+1)", "lif(N+1)", "syn(N+1)", ...
+
+    Nên ánh xạ ngược:  numeric_index - 1  →  N
+    """
+    nums = re.findall(r'\d+', name)
+    if not nums:
+        raise ValueError(f"Không tìm được chỉ số trong tên layer: {name!r}")
+    return "layer_" + str(int(nums[-1]) - 1)
+
+
+# ---------------------------------------------------------------------------
+# VhdlGenerator
+# ---------------------------------------------------------------------------
+
 class VhdlGenerator:
+    """
+    Sinh VHDL từ một QuantSNN đã được lượng tử hóa mixed-precision.
 
-	def __init__(self, net, optim_config):
-		
-		self.net = net
-		self.optim_config = optim_config
+    Parameters
+    ----------
+    net         : QuantSNN đã load best_config (từ Optimizer.build_quant_snn)
+    optim_config: dict per-layer với các giá trị cụ thể (không phải range),
+                  format:
+                  {
+                      "layer_0": {"neurons_bw": 8, "weights_bw": 6, "fp_dec": 3},
+                      "layer_1": {"neurons_bw": 6, "weights_bw": 4, "fp_dec": 2},
+                      ...
+                  }
+                  Có thể load trực tiếp từ file JSON do Optimizer.save_best_config() tạo ra.
+    """
 
-		self.input_size = self.input_size(list(self.net.layers)[0])
-		self.output_size = self.output_size(list(self.net.layers)[-2])
+    def __init__(self, net, optim_config):
 
-	def generate(self, functional = True, interface = False, debug = False):
+        self.net         = net
+        self.optim_config = optim_config   # per-layer concrete values
 
-		vhdl_net = Network(self.net.n_cycles, debug = debug)
-		self.functional = functional
+        self.functional  = True   # default; bị ghi đè bởi generate()
 
-		for layer in self.net.layers:
+        self._validate_config()
 
-			if "fc" in layer:
+        self.input_size  = self.input_size(list(self.net.layers)[0])
+        self.output_size = self.output_size(list(self.net.layers)[-2])
 
-				ff_w = self.extract_weights(layer)
+    # ------------------------------------------------------------------
+    # Validate
+    # ------------------------------------------------------------------
 
-			else:
+    def _validate_config(self):
+        required = {"neurons_bw", "weights_bw", "fp_dec"}
+        for layer_name, cfg in self.optim_config.items():
+            missing = required - cfg.keys()
+            if missing:
+                raise ValueError(
+                    f"{layer_name}: thiếu tham số {missing} trong optim_config")
+            for param, val in cfg.items():
+                if param in required and not isinstance(val, int):
+                    raise TypeError(
+                        f"{layer_name}.{param} phải là int, nhận được {type(val)}")
 
-				vhdl_net.add(self.init_layer(layer, ff_w))
+    # ------------------------------------------------------------------
+    # Sinh VHDL
+    # ------------------------------------------------------------------
 
-		if not interface:
+    def generate(self, functional=True, interface=False, debug=False):
 
-			return vhdl_net
+        vhdl_net = Network(self.net.n_cycles, debug=debug)
+        self.functional = functional
 
-		else:
+        for layer in self.net.layers:
 
-			return FullAccelerator(vhdl_net, self.input_size,
-					self.output_size)
+            if "fc" in layer:
+                ff_w = self.extract_weights(layer)
 
+            else:
+                vhdl_net.add(self.init_layer(layer, ff_w))
 
-	def input_size(self, layer):
+        if not interface:
+            return vhdl_net
+        else:
+            return FullAccelerator(vhdl_net, self.input_size, self.output_size)
 
-			if "fc" in layer:
+    # ------------------------------------------------------------------
+    # Khởi tạo Layer với config per-layer
+    # ------------------------------------------------------------------
 
-				ff_w = self.extract_weights(layer)
+    def init_layer(self, layer, ff_w):
+        """
+        Tạo đối tượng Layer (VHDL) với bitwidth/fp_dec riêng của từng layer.
 
-				return ff_w.shape[1]
+        layer : tên internal như 'lif1', 'syn2', 'rif3' ...
+        ff_w  : weight feedforward (numpy array) lấy từ layer fc trước đó
+        """
+        # ── Tra cứu config của layer này ──────────────────────────────
+        ln  = _layer_key(layer)                 # "layer_N"
+        cfg = self.optim_config[ln]
 
-			raise ValueError("Cannot compute size. I need a linear layer")
+        neurons_bw  = cfg["neurons_bw"]
+        weights_bw  = cfg["weights_bw"]
+        fp_dec      = cfg["fp_dec"]
 
-	def output_size(self, layer):
+        # ── Extract các thông số mạch ──────────────────────────────────
+        th         = np.repeat(self.extract_threshold(layer), ff_w.shape[0])
+        beta_shift = self.extract_beta(layer)
+        reset      = self.extract_reset(layer)
+        fb_w       = self.extract_weights(layer)
 
-			if "fc" in layer:
+        if not fb_w:
+            fb_w = torch.zeros((ff_w.shape[0], ff_w.shape[0])).numpy()
 
-				ff_w = self.extract_weights(layer)
+        return Layer(
+            label       = layer,
+            w_exc       = ff_w,
+            w_inh       = fb_w,
+            v_th        = th,
+            bitwidth    = neurons_bw,   # ← per-layer (trước: global)
+            fp_decimals = fp_dec,        # ← per-layer (trước: global)
+            w_inh_bw    = weights_bw,   # ← per-layer (trước: global)
+            w_exc_bw    = weights_bw,   # ← per-layer (trước: global)
+            shift       = beta_shift,
+            reset       = reset,
+            functional  = self.functional
+        )
 
-				return ff_w.shape[0]
+    # ------------------------------------------------------------------
+    # Helpers (không thay đổi so với bản gốc)
+    # ------------------------------------------------------------------
 
-			raise ValueError("Cannot compute size. I need a linear layer")
+    def input_size(self, layer):
+        if "fc" in layer:
+            return self.extract_weights(layer).shape[1]
+        raise ValueError("Cannot compute size. I need a linear layer")
 
-	def init_layer(self, layer, ff_w):
+    def output_size(self, layer):
+        if "fc" in layer:
+            return self.extract_weights(layer).shape[0]
+        raise ValueError("Cannot compute size. I need a linear layer")
 
-		th = np.repeat(self.extract_threshold(layer), ff_w.shape[0]) 
-		beta_shift = self.extract_beta(layer)
-		reset = self.extract_reset(layer)
-		fb_w = self.extract_weights(layer)
+    def extract_weights(self, layer):
+        if "weight" in dir(self.net.layers[layer]):
+            return self.net.layers[layer].weight.data.cpu().numpy()
+        elif "recurrent" in dir(self.net.layers[layer]):
+            return self.net.layers[layer].recurrent.weight.data.cpu().numpy()
 
-		if not fb_w:
-			fb_w = torch.zeros((ff_w.shape[0], ff_w.shape[0])).numpy()
+    def extract_threshold(self, layer):
+        if "threshold" in dir(self.net.layers[layer]):
+            return np.array([self.net.layers[layer].threshold.data.item()])
 
-		return Layer(
-			label		= layer,
-			w_exc		= ff_w,
-			w_inh		= fb_w,
-			v_th		= th,
-			bitwidth	= self.optim_config["neurons_bw"],
-			fp_decimals	= self.optim_config["fp_dec"],
-			w_inh_bw	= self.optim_config["weights_bw"],
-			w_exc_bw	= self.optim_config["weights_bw"],
-			shift		= beta_shift,
-			reset		= reset,
-			functional	= self.functional
-		)
+    def extract_reset(self, layer):
+        if "reset_mechanism" in dir(self.net.layers[layer]):
+            reset = self.net.layers[layer].reset_mechanism
+            if   reset == "subtract": return "subtractive"
+            elif reset == "zero"    : return "fixed"
+            elif reset == "none"    : return "none"
+            else:
+                raise ValueError(f"Reset type không hỗ trợ: {reset!r}")
 
+    def extract_alpha(self, layer):
+        if "alpha" in dir(self.net.layers[layer]):
+            alpha = self.net.layers[layer].alpha.data.item()
+            return self.pow2_shift(1 - alpha)
 
-	def extract_weights(self, layer):
+    def extract_beta(self, layer):
+        if "beta" in dir(self.net.layers[layer]):
+            beta = self.net.layers[layer].beta.data.item()
+            return self.pow2_shift(1 - beta)
 
-		if "weight" in dir(self.net.layers[layer]):
+    def pow2_shift(self, value):
+        return int(abs(log2(value)))
 
-			return self.net.layers[layer].weight.data.cpu().numpy()
+    # ------------------------------------------------------------------
+    # Tiện ích: load config từ file JSON (do save_best_config() tạo ra)
+    # ------------------------------------------------------------------
 
-		elif "recurrent" in dir(self.net.layers[layer]):
+    @classmethod
+    def from_json(cls, net, json_path: str):
+        """
+        Tạo VhdlGenerator bằng cách load per-layer config từ file JSON.
 
-			return self.net.layers[layer].recurrent.weight.data.cpu().numpy()
-
-
-	def extract_threshold(self, layer):
-
-		if "threshold" in dir(self.net.layers[layer]):
-
-			return np.array([self.net.layers[layer].threshold.data.item()])
-
-	def extract_reset(self, layer):
-
-		if "reset_mechanism" in dir(self.net.layers[layer]):
-			
-			reset = self.net.layers[layer].reset_mechanism
-
-			if reset == "subtract":
-				return "subtractive"
-
-			elif reset == "zero":
-				return "fixed"
-
-			elif reset == "none":
-				return "none"
-
-			else:
-				raise ValueError("Reset type not supported")
-
-
-	def extract_alpha(self, layer):
-
-		if "alpha" in dir(self.net.layers[layer]):
-
-			alpha = self.net.layers[layer].alpha.data.item()
-
-			return self.pow2_shift(1 - alpha)
-
-
-	def extract_beta(self, layer):
-
-		if "beta" in dir(self.net.layers[layer]):
-
-			beta = self.net.layers[layer].beta.data.item()
-
-			return self.pow2_shift(1 - beta)
-
-
-	def pow2_shift(self, value):
-		return int(abs(log2(value)))
+        Ví dụ:
+            gen = VhdlGenerator.from_json(quant_net, "best_config.json")
+            vhdl = gen.generate(functional=True)
+        """
+        with open(json_path) as f:
+            cfg = json.load(f)
+        # JSON lưu int nhưng json.load có thể trả về int, đảm bảo kiểu đúng
+        for layer_name, params in cfg.items():
+            for k, v in params.items():
+                cfg[layer_name][k] = int(v)
+        return cls(net, cfg)
