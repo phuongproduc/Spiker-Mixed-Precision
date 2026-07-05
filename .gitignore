@@ -1,29 +1,13 @@
-# ==========================================
-# 1. Các file tài liệu CẦN GIỮ (Đã xóa khỏi đây để Git theo dõi)
-# ==========================================
-
-# ==========================================
-# 2. File cấu hình và Cache của AI trợ lý (Local)
-# ==========================================
-.ai/
-.claude/
-
-# ==========================================
-# 3. Môi trường ảo & File rác Python
-# ==========================================
-.venv/
-**/__pycache__/
-*.pyc
-
-# ==========================================
-# 4. Thư mục Build phần cứng / Thư viện phần mềm
-# ==========================================
-spiker/build/
-spiker/spikerplus.egg-info/
-
-# ==========================================
-# 5. Dataset nặng & Trọng số mô hình (Weights)
-# ==========================================
-Mnist/
-SpikerMnist_MixedPrecision/
+AI_RULES.md
+answer.md
+best_config.json
+docs/
+PROJECT.md
+README.md
 snn_mnist.pt
+spiker/build/
+spiker/README.md
+TASKS.md
+
+!.gitignore
+!.claudeignore
