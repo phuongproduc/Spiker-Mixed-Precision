@@ -8,6 +8,13 @@ snn_mnist.pt
 spiker/build/
 spiker/README.md
 TASKS.md
-
+.ai/
+.claude/
+.venv/
 !.gitignore
 !.claudeignore
+**/__pycache__/
+*.pyc
+spiker/spikerplus.egg-info/
+Mnist/
+SpikerMnist_MixedPrecision/
