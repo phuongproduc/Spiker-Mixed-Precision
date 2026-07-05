@@ -12,7 +12,7 @@ TASKS.md
 .claude/
 .venv/
 !.gitignore
-!.claudeignore
+claudeignore
 **/__pycache__/
 *.pyc
 spiker/spikerplus.egg-info/
