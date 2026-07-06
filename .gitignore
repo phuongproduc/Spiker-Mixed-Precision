@@ -18,3 +18,7 @@ claudeignore
 spiker/spikerplus.egg-info/
 Mnist/
 SpikerMnist_MixedPrecision/
+results/
+results_2/
+SHD/
+results.zip

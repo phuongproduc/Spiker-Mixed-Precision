@@ -285,8 +285,9 @@ class Optimizer(Trainer, NetBuilder):
             headers += [f"{ln} fp_dec", f"{ln} w_bw", f"{ln} n_bw"]
         headers += ["Loss", "Accuracy"]
 
-        table   = []
+        table    = []
         best_acc = -1.0
+        self.results = []   # reset: list of dicts, 1 entry per combo
 
         for combo in itertools.product(*per_layer_combos):
             # combo = ((fp0,w0,n0), (fp1,w1,n1), ...)
@@ -301,6 +302,17 @@ class Optimizer(Trainer, NetBuilder):
 
             self.build_quant_snn(layer_configs)
             loss, acc = self.evaluate(dataloader)
+
+            # Ghi kết quả vào self.results (dùng cho pandas / biểu đồ)
+            record = {}
+            for i, ln in enumerate(layer_names):
+                fp, w, n = combo[i]
+                record[f"{ln}_fp_dec"]     = fp
+                record[f"{ln}_weights_bw"] = w
+                record[f"{ln}_neurons_bw"] = n
+            record["loss"]     = float(loss)
+            record["accuracy"] = float(acc)
+            self.results.append(record)
 
             if acc > best_acc:
                 best_acc         = acc
