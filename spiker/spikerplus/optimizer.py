@@ -11,68 +11,46 @@ from .trainer import Trainer
 
 
 # ---------------------------------------------------------------------------
-# Quantizer – fixed-point quantization with round-nearest before saturation
+# Quantizer – Chuẩn hóa tính toán Native PyTorch tăng tốc độ vượt trội
 # ---------------------------------------------------------------------------
 
 class Quantizer:
 
-    @staticmethod
-    def _round(value):
-        """Round to nearest integer. Handles torch, numpy, scalars."""
-        if isinstance(value, torch.Tensor):
-            return torch.round(value)
-        elif isinstance(value, np.ndarray):
-            return np.round(value)
-        return round(value)
-
     def fixed_point(self, value, fp_dec, bitwidth):
         """
-        Lượng tử hóa fixed-point:
-            1. scale = value × 2^fp_dec
-            2. round → nearest integer
-            3. saturate vào range signed [−2^{bw-1}, 2^{bw-1}−1]
-            4. descale = saturated / 2^fp_dec
+        Lượng tử hóa fixed-point tối ưu hóa bằng Vectorization (Tránh CPU-GPU sync overhead)
         """
-        scaled = value * (2**fp_dec)
-        rounded = self._round(scaled)                       # round-nearest
-        integer = self.to_int(rounded)                      # → native int
-        integer = self.saturate(integer, bitwidth)           # clamp in int domain
-        return integer / (2**fp_dec)                         # true division → float
+        scale = 2 ** fp_dec
+        lower = -(2 ** (bitwidth - 1))
+        upper = (2 ** (bitwidth - 1)) - 1
+
+        if isinstance(value, torch.Tensor):
+            # Thực hiện tính toán trực tiếp trên GPU/CPU tensor cực nhanh
+            return torch.clamp(torch.round(value * scale), lower, upper) / scale
+        elif isinstance(value, np.ndarray):
+            return np.clip(np.round(value * scale), lower, upper) / scale
+        else:
+            scaled = round(value * scale)
+            clamped = max(lower, min(upper, scaled))
+            return clamped / scale
 
     def saturated_int(self, value, bitwidth):
-        return self.saturate(self.to_int(value), bitwidth)
-
-    def saturate(self, value, bitwidth):
-        upper = 2**(bitwidth - 1) - 1
-        lower = -2**(bitwidth - 1)
-        if type(value).__module__ == np.__name__ or \
-                type(value).__module__ == torch.__name__:
-            res = value.clone() if torch.is_tensor(value) else value.copy()
-            res[res > upper] = upper
-            res[res < lower] = lower
-            return res
+        lower = -(2 ** (bitwidth - 1))
+        upper = (2 ** (bitwidth - 1)) - 1
+        
+        if isinstance(value, torch.Tensor):
+            return torch.clamp(value.to(torch.int64), lower, upper)
+        elif isinstance(value, np.ndarray):
+            return np.clip(value.astype(np.int64), lower, upper)
         else:
-            if value > upper:
-                value = upper
-            elif value < lower:
-                value = lower
-            return value
-
-    def to_int(self, value):
-        if type(value).__module__ == np.__name__:
-            return value.astype(np.int64)
-        elif type(value).__module__ == torch.__name__:
-            return value.to(torch.int64)
-        else:
-            return int(value)
+            return max(lower, min(upper, int(value)))
 
 
 # ---------------------------------------------------------------------------
-# Helper: map tên layer trong self.layers / state_dict  →  key trong net_dict
+# Helper: Ánh xạ tên layer
 # ---------------------------------------------------------------------------
 
 def _layer_key(name: str) -> str:
-    """Trả về 'layer_N' từ tên như 'fc1', 'lif2', 'layers.fc1.weight', ..."""
     nums = re.findall(r'\d+', name)
     if not nums:
         raise ValueError(f"Không tìm được chỉ số trong tên: {name!r}")
@@ -80,13 +58,12 @@ def _layer_key(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# QuantSNN – forward pass có quantize per-layer
+# QuantSNN – Khắc phục lỗi logic luồng dữ liệu tuần tự
 # ---------------------------------------------------------------------------
 
 class QuantSNN(SNN):
     """
-    SNN có lượng tử hóa mixed-precision: mỗi layer có
-    neurons_bw riêng (lưu trong layer_configs).
+    SNN hỗ trợ mixed-precision hoàn chỉnh, sửa lỗi KeyError và NameError ở forward pass.
     """
 
     def __init__(self, net_dict, layer_configs: dict):
@@ -104,39 +81,42 @@ class QuantSNN(SNN):
                 "the network's number of steps.")
 
         for step in range(input_spikes.shape[0]):
-            first = True
-            for layer in self.layers:
+            layer_input = input_spikes[step]
+            prev_layer = None
+
+            for i, layer in enumerate(self.layers):
                 idx = str(self.extract_index(layer))
 
-                if "fc" in layer:
-                    if first:
-                        cur[layer] = self.layers[layer](input_spikes[step])
-                        first = False
+                # Xử lý luồng dữ liệu đầu vào động (Sửa lỗi 'first' và 'prev_layer')
+                if i == 0:
+                    current_input = layer_input
+                else:
+                    if "fc" in prev_layer:
+                        current_input = cur[prev_layer]
                     else:
-                        cur[layer] = self.layers[layer](self.spk[prev_layer])
+                        current_input = self.spk[prev_layer]
 
+                # Thực thi Layer tương ứng
+                if "fc" in layer:
+                    cur[layer] = self.layers[layer](current_input)
                 elif layer == "if"   + idx:
                     self.spk[layer], self.mem[layer] = \
-                        self.layers[layer](cur[prev_layer], self.mem[layer])
+                        self.layers[layer](current_input, self.mem[layer])
                 elif layer == "lif"  + idx:
                     self.spk[layer], self.mem[layer] = \
-                        self.layers[layer](cur[prev_layer], self.mem[layer])
+                        self.layers[layer](current_input, self.mem[layer])
                 elif layer == "syn"  + idx:
                     self.spk[layer], self.syn[layer], self.mem[layer] = \
-                        self.layers[layer](cur[prev_layer],
-                                           self.syn[layer], self.mem[layer])
+                        self.layers[layer](current_input, self.syn[layer], self.mem[layer])
                 elif layer == "rif"  + idx:
                     self.spk[layer], self.mem[layer] = \
-                        self.layers[layer](cur[prev_layer],
-                                           self.spk[layer], self.mem[layer])
+                        self.layers[layer](current_input, self.spk[layer], self.mem[layer])
                 elif layer == "rlif" + idx:
                     self.spk[layer], self.mem[layer] = \
-                        self.layers[layer](cur[prev_layer],
-                                           self.spk[layer], self.mem[layer])
+                        self.layers[layer](current_input, self.spk[layer], self.mem[layer])
                 elif layer == "rsyn" + idx:
                     self.spk[layer], self.syn[layer], self.mem[layer] = \
-                        self.layers[layer](cur[prev_layer], self.spk[layer],
-                                           self.syn[layer], self.mem[layer])
+                        self.layers[layer](current_input, self.spk[layer], self.syn[layer], self.mem[layer])
 
                 prev_layer = layer
                 self.quantize(layer)
@@ -145,14 +125,16 @@ class QuantSNN(SNN):
         self.stack_rec()
 
     def quantize(self, layer: str):
-        """ĐÃ SỬA: Ép mem/syn tuân thủ cấu trúc tỷ lệ fixed_point phân số (Đồng bộ FPGA)"""
         if "fc" in layer:
             return
 
-        key      = _layer_key(layer)
-        cfg      = self.layer_configs[key]
-        n_bw     = cfg["neurons_bw"]
-        fp_dec   = cfg["fp_dec"]
+        key = _layer_key(layer)
+        if key not in self.layer_configs:
+            return
+            
+        cfg    = self.layer_configs[key]
+        n_bw   = cfg["neurons_bw"]
+        fp_dec = cfg["fp_dec"]
 
         self.mem[layer] = self.quantizer.fixed_point(self.mem[layer], fp_dec, n_bw)
 
@@ -161,12 +143,13 @@ class QuantSNN(SNN):
 
 
 # ---------------------------------------------------------------------------
-# Optimizer – grid-search mixed-precision per-layer
+# Optimizer – Thuật toán Greedy Coordinate Descent chống nghẽn và treo máy
 # ---------------------------------------------------------------------------
 
 class Optimizer(Trainer, NetBuilder):
     """
-    Mixed-precision optimizer: mỗi layer có search range độc lập.
+    Sử dụng Greedy Search tối ưu hóa tuần tự từng layer thay cho Brute-force Grid Search.
+    Độ phức tạp giảm mạnh giúp hệ thống chạy mượt mà trên các mạng SNN lớn.
     """
 
     _DEFAULTS = {
@@ -203,11 +186,9 @@ class Optimizer(Trainer, NetBuilder):
         self.best_config    = None
         self.pareto_configs = []
         self.results        = []
+        self.net            = None  # Khởi tạo instance rỗng để tái sử dụng bộ nhớ
 
-        if torch.cuda.is_available():
-            self.device = torch.device("cuda")
-        else:
-            self.device = torch.device("cpu")
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def _extract_dimensions(self):
         self._n_inputs = self.net_dict["n_inputs"]
@@ -241,7 +222,6 @@ class Optimizer(Trainer, NetBuilder):
                 self._validate_param_range(layer_name, param, lo, hi)
                 parsed[layer_name][param] = list(range(lo, hi + 1))
 
-            # ĐÃ SỬA: Nếu user không truyền threshold_bw, lấy dải cấu hình của neurons_bw làm mặc định để tránh lỗi KeyError
             if "threshold_bw" not in parsed[layer_name]:
                 if "neurons_bw" in parsed[layer_name]:
                     parsed[layer_name]["threshold_bw"] = parsed[layer_name]["neurons_bw"].copy()
@@ -295,7 +275,7 @@ class Optimizer(Trainer, NetBuilder):
                     total += n_bw * n_out
                 total += t_bw
 
-        return total / 1000.0   # kbits
+        return total / 1000.0
 
     def bram_count(self, layer_configs: dict) -> int:
         total_bram = 0
@@ -360,22 +340,15 @@ class Optimizer(Trainer, NetBuilder):
 
         return results
 
-    def _build_combo_config(self, combo, layer_names):
-        cfg = {}
-        for i, ln in enumerate(layer_names):
-            fp_dec, w_bw, n_bw, t_bw = combo[i]
-            cfg[ln] = {
-                "fp_dec"    : fp_dec,
-                "weights_bw": w_bw,
-                "neurons_bw": n_bw,
-                "threshold_bw": t_bw,
-            }
-        return cfg
-
     def optimize(self, dataloader, max_bits: float | None = None,
                  sensitivity_low_bw: int | None = None):
+        """
+        Thuật toán Greedy Coordinate Descent: Khởi tạo ở mức max cấu hình, 
+        sau đó tối ưu riêng rẽ từng layer để tìm phương án giảm bit tối ưu nhất.
+        """
         layer_names = list(self.optim_config.keys())
 
+        # Thực thi sensitivity_scan để tinh chỉnh không gian tìm kiếm nếu được yêu cầu
         if sensitivity_low_bw is not None:
             sens = self.sensitivity_scan(dataloader, low_bw=sensitivity_low_bw)
             for s in sens:
@@ -384,72 +357,99 @@ class Optimizer(Trainer, NetBuilder):
                     cur = self.optim_config[ln]["neurons_bw"]
                     if max(cur) < 10:
                         ext = list(range(max(cur) + 1, min(max(cur) + 4, 16) + 1))
-                        self.optim_config[ln]["neurons_bw"] = cur + ext
+                        self.optim_config[ln]["neurons_bw"] = sorted(list(set(cur + ext)))
 
-        per_layer_combos = []
+        # 1. Khởi tạo cấu hình ban đầu tại điểm chất lượng cao nhất (Cấu hình Max)
+        current_best_config = {}
         for ln in layer_names:
             cfg = self.optim_config[ln]
-            combos = list(itertools.product(
-                cfg["fp_dec"], cfg["weights_bw"], cfg["neurons_bw"],
-                cfg["threshold_bw"]))
-            per_layer_combos.append(combos)
+            current_best_config[ln] = {
+                "fp_dec": max(cfg["fp_dec"]),
+                "weights_bw": max(cfg["weights_bw"]),
+                "neurons_bw": max(cfg["neurons_bw"]),
+                "threshold_bw": max(cfg["threshold_bw"])
+            }
 
         headers = []
         for ln in layer_names:
             headers += [f"{ln} fp_dec", f"{ln} w_bw", f"{ln} n_bw", f"{ln} t_bw"]
         headers += ["Loss", "Accuracy", "Bit cost (kbit)"]
 
-        table      = []
-        best_acc   = -1.0
+        table = []
         self.results = []
-        self.best_config = None
-        total_combos = 0
-        skipped      = 0
+        skipped = 0
 
-        for combo in itertools.product(*per_layer_combos):
-            layer_configs = self._build_combo_config(combo, layer_names)
+        # 2. Greedy Loop: Từng bước tối ưu hóa độc lập từng Layer một
+        for target_layer in layer_names:
+            logging.info(f"Greedy optimizing layer: {target_layer}")
+            cfg_range = self.optim_config[target_layer]
+            
+            # Khởi tạo các tổ hợp riêng cho layer hiện tại
+            layer_combos = list(itertools.product(
+                cfg_range["fp_dec"], cfg_range["weights_bw"], 
+                cfg_range["neurons_bw"], cfg_range["threshold_bw"]
+            ))
 
-            if not self._is_valid_combination(layer_configs):
-                skipped += 1
-                continue
+            layer_best_acc = -1.0
+            layer_best_combo = None
 
-            total_combos += 1
-            bc = self.bit_cost(layer_configs)
+            for combo in layer_combos:
+                fp, w, n, t = combo
+                
+                # Copy trạng thái tốt nhất toàn cục hiện tại và thay thế giá trị thử nghiệm của Layer này
+                test_configs = {k: v.copy() for k, v in current_best_config.items()}
+                test_configs[target_layer] = {
+                    "fp_dec": fp, "weights_bw": w, "neurons_bw": n, "threshold_bw": t
+                }
 
-            if max_bits is not None and bc > max_bits:
-                skipped += 1
-                continue
+                if not self._is_valid_combination(test_configs):
+                    skipped += 1
+                    continue
 
-            self.build_quant_snn(layer_configs)
-            loss, acc = self.evaluate(dataloader)
+                bc = self.bit_cost(test_configs)
+                if max_bits is not None and bc > max_bits:
+                    skipped += 1
+                    continue
 
-            record = {}
-            for i, ln in enumerate(layer_names):
-                fp, w, n, t = combo[i]
-                record[f"{ln}_fp_dec"]      = fp
-                record[f"{ln}_weights_bw"]  = w
-                record[f"{ln}_neurons_bw"]  = n
-                record[f"{ln}_threshold_bw"] = t
-            record["loss"]         = float(loss)
-            record["accuracy"]     = float(acc)
-            record["bit_cost"]     = bc
-            record["_layer_cfg"]   = layer_configs
-            self.results.append(record)
+                self.build_quant_snn(test_configs)
+                loss, acc = self.evaluate(dataloader)
 
-            if acc > best_acc:
-                best_acc = acc
+                # Lưu log kết quả
+                record = {}
+                for ln in layer_names:
+                    record[f"{ln}_fp_dec"] = test_configs[ln]["fp_dec"]
+                    record[f"{ln}_weights_bw"] = test_configs[ln]["weights_bw"]
+                    record[f"{ln}_neurons_bw"] = test_configs[ln]["neurons_bw"]
+                    record[f"{ln}_threshold_bw"] = test_configs[ln]["threshold_bw"]
+                record["loss"] = float(loss)
+                record["accuracy"] = float(acc)
+                record["bit_cost"] = bc
+                record["_layer_cfg"] = test_configs
+                self.results.append(record)
 
-            row = []
-            for i, ln in enumerate(layer_names):
-                fp, w, n, t = combo[i]
-                row += [str(fp), str(w), str(n), str(t)]
-            row += [f"{loss:.4f}", f"{acc*100:.2f}%", f"{bc:.1f}"]
-            table.append(row)
+                # Ghi nhận kết quả nội bộ layer tốt nhất
+                if acc > layer_best_acc:
+                    layer_best_acc = acc
+                    layer_best_combo = test_configs[target_layer].copy()
 
-        if total_combos == 0:
-            raise RuntimeError("Không có tổ hợp hợp lệ nào để đánh giá.")
+                # Đưa thông tin vào bảng hiển thị
+                row = []
+                for ln in layer_names:
+                    row += [str(test_configs[ln]["fp_dec"]), str(test_configs[ln]["weights_bw"]),
+                            str(test_configs[ln]["neurons_bw"]), str(test_configs[ln]["threshold_bw"])]
+                row += [f"{loss:.4f}", f"{acc*100:.2f}%", f"{bc:.1f}"]
+                table.append(row)
 
-        tol_lower = best_acc - self.ACC_TOLERANCE
+            # Cập nhật cấu hình tốt nhất của layer này vào cấu hình lõi
+            if layer_best_combo is not None:
+                current_best_config[target_layer] = layer_best_combo
+
+        if not self.results:
+            raise RuntimeError("Không có tổ hợp hợp lệ nào được tìm thấy hoặc vượt quá giới hạn budget.")
+
+        # Lọc ra cấu hình tối ưu theo Tolerance tiêu chuẩn
+        best_overall_acc = max(r["accuracy"] for r in self.results)
+        tol_lower = best_overall_acc - self.ACC_TOLERANCE
         candidates = [
             (r["_layer_cfg"], r["accuracy"], r["bit_cost"])
             for r in self.results
@@ -464,19 +464,14 @@ class Optimizer(Trainer, NetBuilder):
         log_best = (
             "\nBest config (acc={:.2f}%, cost={:.1f} kbits"
             ", mode=tolerance={:.2f}pp):\n").format(
-                best_acc * 100,
+                candidates[0][1] * 100,
                 self.bit_cost(self.best_config),
                 self.ACC_TOLERANCE * 100)
         log_best += json.dumps(self.best_config, indent=4)
-
-        if len(candidates) > 1:
-            log_best += "\n\nCandidates trong tolerance (lowest cost first):\n"
-            for cfg, acc, cost in candidates[:5]:
-                log_best += f"  acc={acc*100:.2f}%  cost={cost:.1f} kbits\n"
         logging.info(log_best)
 
-        # Pareto frontier
-        pareto_results  = self._find_pareto(self.results)
+        # Trích xuất Pareto Frontier
+        pareto_results = self._find_pareto(self.results)
         self.pareto_configs = [r["_layer_cfg"] for r in pareto_results]
 
         if self.pareto_configs:
@@ -488,34 +483,41 @@ class Optimizer(Trainer, NetBuilder):
                     f"    {json.dumps(r['_layer_cfg'])}\n")
             logging.info(log_pareto)
 
-        if max_bits is not None:
-            budget_info = f", budget ≤ {max_bits:.1f} kbits"
-        else:
-            budget_info = ""
-        logging.info(f"Tổng hợp: {total_combos} combos evaluated, "
-                     f"{skipped} skipped{ budget_info}.\n")
-
         return table_str
 
     def build_quant_snn(self, layer_configs: dict):
-        self.net = QuantSNN(self.net_dict, layer_configs)
-        quant_sd = {k: v.clone() for k, v in self.state_dict.items()}
+        """
+        Tối ưu hóa tái sử dụng bộ nhớ đối tượng Graph SNN, tránh Memory Leak và GPU Re-allocation overhead.
+        """
+        if self.net is None:
+            self.net = QuantSNN(self.net_dict, layer_configs)
+            self.net.to(self.device)
+        else:
+            self.net.layer_configs = layer_configs
 
-        for key, tensor in quant_sd.items():
-            try: ln = _layer_key(key)
-            except ValueError: continue
+        quant_sd = {}
+        for key, tensor in self.state_dict.items():
+            try: 
+                ln = _layer_key(key)
+            except ValueError: 
+                quant_sd[key] = tensor.clone().to(self.device)
+                continue
 
-            if ln not in layer_configs: continue
+            if ln not in layer_configs: 
+                quant_sd[key] = tensor.clone().to(self.device)
+                continue
+                
             cfg = layer_configs[ln]
 
             if "weight" in key:
-                quant_sd[key] = self.quantizer.fixed_point(tensor, cfg["fp_dec"], cfg["weights_bw"])
+                quant_sd[key] = self.quantizer.fixed_point(tensor, cfg["fp_dec"], cfg["weights_bw"]).to(self.device)
             elif "threshold" in key:
                 t_bw = cfg.get("threshold_bw", cfg["neurons_bw"])
-                quant_sd[key] = self.quantizer.fixed_point(tensor, cfg["fp_dec"], t_bw)
+                quant_sd[key] = self.quantizer.fixed_point(tensor, cfg["fp_dec"], t_bw).to(self.device)
+            else:
+                quant_sd[key] = tensor.clone().to(self.device)
 
         self.net.load_state_dict(quant_sd)
-        self.net.to(self.device)
 
     def save_best_config(self, path: str):
         if self.best_config is None:
