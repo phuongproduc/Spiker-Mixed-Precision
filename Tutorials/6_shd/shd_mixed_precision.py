@@ -36,7 +36,7 @@ from spikerplus.vhdl               import write_vhdl
 DATA_DIR    = "SHD/data"
 BATCH_SIZE  = 64
 NUM_STEPS   = 100
-N_EPOCHS    = 20
+N_EPOCHS    = 6
 
 MODEL_PATH  = "snn_shd.pt"
 RESULTS_DIR = "results_2"

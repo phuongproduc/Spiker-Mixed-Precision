@@ -22,3 +22,5 @@ results/
 results_2/
 SHD/
 results.zip
+snn_shd.pt
+optimizer_test.txt
