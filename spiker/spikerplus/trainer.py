@@ -131,7 +131,7 @@ class Trainer:
 
 			accuracy += self.compute_accuracy(labels)
 
-		accuracy /= batch_idx
+		accuracy /= (batch_idx + 1)   # +1: batch_idx là 0-indexed
 
 		return loss_val.item(), accuracy.item()
 
@@ -160,7 +160,7 @@ class Trainer:
 
 				accuracy += self.compute_accuracy(labels)
 
-			accuracy /= batch_idx
+			accuracy /= (batch_idx + 1)   # +1: batch_idx là 0-indexed
 
 		return loss_val.item(), accuracy.item()
 
