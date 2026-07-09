@@ -36,7 +36,7 @@ DEMO_MODE     = True   # True=range hẹp; False=full search
 # ============================================================================
 
 def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
-                    uniform_config, n_in, n_h, n_out, results_dir, log_path):
+                    uniform_config, n_in, n_h, n_out, optimizer = opt, results_dir, log_path):
     import numpy as np
     import matplotlib
     matplotlib.use("Agg")
@@ -64,22 +64,28 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
 
     df = df.copy()
     df["accuracy_pct"] = df["accuracy"] * 100
-    df["bit_cost"] = (
-        df["layer_0_weights_bw"] * n_in * n_h +
-        df["layer_1_weights_bw"] * n_h * n_out +
-        df["layer_0_neurons_bw"] * n_h +
-        df["layer_1_neurons_bw"] * n_out
-    ) / 1000.0
+    if "_layer_cfg" in df.columns:
+        df["bit_cost"] = df["_layer_cfg"].apply(
+            lambda cfg: optimizer.bit_cost(cfg, mode="baseline")
+        )
+    else:
+        df["bit_cost"] = (
+            df["layer_0_weights_bw"] * n_in * n_h +
+            df["layer_1_weights_bw"] * n_h * n_out +
+            df["layer_0_neurons_bw"] * n_h +
+            df["layer_1_neurons_bw"] * n_out
+        ) / 1000.0
 
     csv_path = os.path.join(results_dir, "all_results.csv")
     df.to_csv(csv_path, index=False, float_format="%.6f")
     logging.info(f"CSV saved → {csv_path}")
 
     _write_summary(df, best_config, acc_float, acc_uniform, acc_mixed,
-                   uniform_config, n_in, n_h, n_out, results_dir, log_path)
+                   uniform_config, n_in, n_h, n_out, optimizer,
+                   results_dir, log_path)
     _fig_heatmap(df, results_dir)
     _fig_pareto(df, best_config, acc_float, acc_uniform, acc_mixed,
-                uniform_config, n_in, n_h, n_out, results_dir)
+                uniform_config, n_in, n_h, n_out, optimizer, results_dir)
     _fig_comparison(acc_float, acc_uniform, acc_mixed, results_dir)
     _fig_sensitivity(df, results_dir)
     logging.info(f"Toàn bộ kết quả → {results_dir}/")
@@ -127,15 +133,12 @@ def _fig_heatmap(df, results_dir):
 
 
 def _fig_pareto(df, best_config, acc_float, acc_uniform, acc_mixed,
-                uniform_config, n_in, n_h, n_out, results_dir):
+                uniform_config, n_in, n_h, n_out, optimizer, results_dir):
     import matplotlib.pyplot as plt
     import numpy as np
 
     def _cost(cfg):
-        return (cfg["layer_0"]["weights_bw"] * n_in * n_h +
-                cfg["layer_1"]["weights_bw"] * n_h * n_out +
-                cfg["layer_0"]["neurons_bw"] * n_h +
-                cfg["layer_1"]["neurons_bw"] * n_out) / 1000.0
+        return optimizer.bit_cost(cfg, mode="baseline")
 
     costs = df["bit_cost"].values
     accs  = df["accuracy_pct"].values
@@ -254,12 +257,10 @@ def _fig_sensitivity(df, results_dir):
 
 
 def _write_summary(df, best_config, acc_float, acc_uniform, acc_mixed,
-                   uniform_config, n_in, n_h, n_out, results_dir, log_path):
+                   uniform_config, n_in, n_h, n_out, optimizer,
+                   results_dir, log_path):
     def _cost(cfg):
-        return (cfg["layer_0"]["weights_bw"] * n_in * n_h +
-                cfg["layer_1"]["weights_bw"] * n_h * n_out +
-                cfg["layer_0"]["neurons_bw"] * n_h +
-                cfg["layer_1"]["neurons_bw"] * n_out) / 1000.0
+        return optimizer.bit_cost(cfg, mode="baseline")
 
     bc  = _cost(best_config)
     uc  = _cost(uniform_config)
@@ -442,6 +443,7 @@ if __name__ == '__main__':
         acc_float=acc_float, acc_uniform=acc_uniform, acc_mixed=acc_mixed,
         uniform_config=uniform_config,
         n_in=n_inputs, n_h=n_hidden, n_out=n_output,
+        optimizer=opt,
         results_dir=RESULTS_DIR, log_path=log_path,
     )
 

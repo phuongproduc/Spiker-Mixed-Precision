@@ -4,6 +4,7 @@ import logging
 import torch
 import torch.nn as nn
 import torch.nn.functional as fn
+from tqdm import tqdm
 
 class Trainer:
 
@@ -37,7 +38,8 @@ class Trainer:
 			self.optimizer = torch.optim.Adam(
 					self.net.parameters(),
 					lr		= lr,
-					betas	= (adam_beta1, adam_beta2)
+					betas	= (adam_beta1, adam_beta2),
+					weight_decay = 1e-4
 			)
 
 		else:
@@ -68,6 +70,12 @@ class Trainer:
 		logging.info(log_message)
 
 
+	def _prepare_inputs(self, data):
+
+		if data.dim() == 3 and data.shape[1] == self.net.n_cycles:
+			data = data.permute(1, 0, 2)
+
+		return data.to(self.device)
 
 	def train(self, train_loader, val_loader, n_epochs = 20, store = False,
 			output_dir = "Trained"):
@@ -75,7 +83,8 @@ class Trainer:
 		train_loss = torch.zeros(n_epochs)
 		val_loss = torch.zeros(n_epochs)
 
-		batch_size = next(iter(train_loader))[0].shape[0]
+		sample_data = next(iter(train_loader))[0]
+		batch_size = sample_data.shape[1] if sample_data.dim() == 3 and sample_data.shape[0] == self.net.n_cycles else sample_data.shape[0]
 
 		log_message = "Epochs: " + str(n_epochs) + "\n"
 		log_message += "Batch size: " + str(batch_size) + "\n"
@@ -91,6 +100,8 @@ class Trainer:
 
 		start_time = time.time()
 
+		best_val_acc = 0.0
+
 		for epoch in range(n_epochs):
 
 			train_loss, train_acc = self.train_one_epoch(train_loader)
@@ -99,8 +110,9 @@ class Trainer:
 			self.log(epoch, train_loss, val_loss, train_acc, val_acc,
 					start_time)
 
-		if store:
-			self.store(output_dir)
+			if store and val_acc > best_val_acc:
+				best_val_acc = val_acc
+				self.store(output_dir, out_file="best_model.pt")
 
 
 
@@ -108,10 +120,13 @@ class Trainer:
 
 		accuracy = 0
 
-		# Iterate over the dataloader
-		for batch_idx, (data, labels) in enumerate(dataloader):
+		# Create a green progress bar for training
+		pbar = tqdm(enumerate(dataloader), total=len(dataloader), desc="Training", colour="green")
 
-			data 	= data.permute(1, 0, 2).to(self.device)
+		# Iterate over the progress bar instead of the raw dataloader
+		for batch_idx, (data, labels) in pbar:
+
+			data 	= self._prepare_inputs(data)
 			labels	= labels.to(self.device)
 
 			self.optimizer.zero_grad()
@@ -131,6 +146,9 @@ class Trainer:
 
 			accuracy += self.compute_accuracy(labels)
 
+			# Update progress bar with the current loss
+			pbar.set_postfix({"Loss": f"{loss_val.item():.4f}"})
+
 		accuracy /= (batch_idx + 1)   # +1: batch_idx là 0-indexed
 
 		return loss_val.item(), accuracy.item()
@@ -145,10 +163,13 @@ class Trainer:
 
 			accuracy = 0
 
-			# Iterate over the dataloader
-			for batch_idx, (data, labels) in enumerate(dataloader):
+			# Create a green progress bar for evaluation
+			pbar = tqdm(enumerate(dataloader), total=len(dataloader), desc="Validation", colour="green")
 
-				data 	= data.permute(1, 0, 2).to(self.device)
+			# Iterate over the progress bar instead of the raw dataloader
+			for batch_idx, (data, labels) in pbar:
+
+				data 	= self._prepare_inputs(data)
 				labels	= labels.to(self.device)
 
 				self.net(data)
@@ -159,6 +180,9 @@ class Trainer:
 				loss_val = self.loss_fn(out_rec, targets)
 
 				accuracy += self.compute_accuracy(labels)
+
+				# Update progress bar with the current loss
+				pbar.set_postfix({"Loss": f"{loss_val.item():.4f}"})
 
 			accuracy /= (batch_idx + 1)   # +1: batch_idx là 0-indexed
 
@@ -324,4 +348,10 @@ if __name__ == "__main__":
 
 	trainer 		= Trainer(snn)
 
-	trainer.train(train_loader, test_loader)
+	trainer.train(
+		train_loader=train_loader, 
+		val_loader=test_loader, 
+		n_epochs=20, 
+		store=True, 
+		output_dir="Trained_Models"
+	)

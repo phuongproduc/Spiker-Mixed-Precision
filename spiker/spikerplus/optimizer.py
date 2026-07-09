@@ -3,6 +3,7 @@ import logging
 import json
 import itertools
 import torch
+import torch.nn as nn
 import numpy as np
 from tabulate import tabulate
 
@@ -35,6 +36,17 @@ class Quantizer:
     def saturated_int(self, value, bitwidth):
         """to_int → saturate → float. Dùng cho neuron / synaptic state."""
         return self._saturate(self._to_int(value), bitwidth).float()
+
+    def quantize_to_int(self, value, fp_dec, bitwidth):
+        """
+        Lượng tử hóa và trả về tensor int đã bão hòa (không dequantize).
+        Dùng cho VHDL generator.
+        """
+        scaled = value * (2 ** fp_dec)
+        rounded = self._round(scaled)
+        integer = self._to_int(rounded)
+        clamped = self._saturate(integer, bitwidth)
+        return clamped  # int tensor
 
     # ── private helpers ──────────────────────────────────────────────────────
 
@@ -97,6 +109,16 @@ class QuantSNN(SNN):
         super().__init__(net_dict)
         self.layer_configs = layer_configs
         self.quantizer     = Quantizer()
+        # Loại bỏ các layer dropout vì không cần trong inference và gây rối forward
+        self.layers = nn.ModuleDict({k: v for k, v in self.layers.items() if "drop" not in k})
+
+    def _get_layer_key(self, layer_name: str) -> str:
+        """Ánh xạ tên layer (ví dụ 'lif1') sang 'layer_0' dựa trên thứ tự xuất hiện."""
+        neuron_layers = [k for k in self.layers if "fc" not in k and "drop" not in k]
+        for idx, name in enumerate(neuron_layers):
+            if name == layer_name:
+                return f"layer_{idx}"
+        raise ValueError(f"Không tìm thấy layer {layer_name} trong QuantSNN")
 
     def forward(self, input_spikes):
         self.reset()
@@ -149,13 +171,17 @@ class QuantSNN(SNN):
         self.stack_rec()
 
     def quantize(self, layer: str):
-        """Clamp mem (và syn nếu có) theo neurons_bw của layer tương ứng."""
+        """Clamp mem (và syn nếu có) theo fp_dec và neurons_bw."""
+        if layer not in self.mem:
+            return
         if "fc" in layer:
             return
-        cfg = self.layer_configs[_layer_key(layer)]
-        self.mem[layer] = self.quantizer.saturated_int(self.mem[layer], cfg["neurons_bw"])
+        cfg = self.layer_configs[self._get_layer_key(layer)]
+        self.mem[layer] = self.quantizer.fixed_point(
+            self.mem[layer], cfg["fp_dec"], cfg["neurons_bw"])
         if "syn" in layer:
-            self.syn[layer] = self.quantizer.saturated_int(self.syn[layer], cfg["neurons_bw"])
+            self.syn[layer] = self.quantizer.fixed_point(
+                self.syn[layer], cfg["fp_dec"], cfg["neurons_bw"])
 
 
 # ============================================================================
@@ -297,22 +323,21 @@ class Optimizer(Trainer, NetBuilder):
     def bit_cost(self, layer_configs: dict, mode: str = "baseline") -> float:
         """
         Ước tính bộ nhớ tham số.
-
-        mode="baseline" : weights + neuron state  (dùng cho grid search)
-        mode="full"     : + synaptic state + threshold  (dùng cho báo cáo)
-
+        mode="baseline" : weights + membrane state + synaptic state (nếu có)
+        mode="full"     : + threshold
         Returns: kbits (float)
         """
         total = 0
         for ln, cfg in layer_configs.items():
             info = self._layer_info[ln]
             n_in, n_out = info["n_in"], info["n_out"]
-            total += cfg["weights_bw"] * n_in * n_out   # weight memory
-            total += cfg["neurons_bw"] * n_out           # neuron state
+            total += cfg["weights_bw"] * n_in * n_out          # weight memory
+            total += cfg["neurons_bw"] * n_out                  # membrane state
+            # Synaptic state cho neuron có synapse (syn, rsyn)
+            if "syn" in info["model"]:
+                total += cfg["neurons_bw"] * n_out
             if mode == "full":
-                if info["model"] == "syn":
-                    total += cfg["neurons_bw"] * n_out   # synaptic state
-                total += cfg.get("threshold_bw", cfg["neurons_bw"])  # threshold
+                total += cfg.get("threshold_bw", cfg["neurons_bw"]) * n_out
         return total / 1000.0   # kbits
 
     def bram_count(self, layer_configs: dict) -> int:
@@ -435,8 +460,13 @@ class Optimizer(Trainer, NetBuilder):
                 continue
 
             # Evaluate
-            self.build_quant_snn(layer_configs)
-            loss, acc = self.evaluate(dataloader)
+            try:
+                self.build_quant_snn(layer_configs)
+                loss, acc = self.evaluate(dataloader)
+            except Exception as e:
+                logging.warning(f"Bỏ qua cấu hình {layer_configs} do lỗi: {e}")
+                skipped += 1
+                continue
 
             # Store record (gộp _layer_cfg để _find_pareto dùng)
             record = {}

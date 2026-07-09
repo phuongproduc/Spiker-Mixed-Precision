@@ -44,6 +44,8 @@ class SNN(nn.Module):
 						bias 			= False
 					)
 
+					# Add dropout right after the linear layer to encourage diverse feature learning
+					self.layers["drop" + idx] = nn.Dropout(p=0.2)
 					n_inputs_next = net_dict[key]["n_neurons"]
 
 					first = False
@@ -56,6 +58,8 @@ class SNN(nn.Module):
 						bias 			= False
 					)
 
+					# Add dropout right after the linear layer to encourage diverse feature learning
+					self.layers["drop" + idx] = nn.Dropout(p=0.2)
 					n_inputs_next = net_dict[key]["n_neurons"]
 
 				if net_dict[key]["neuron_model"] == "if":
@@ -148,7 +152,8 @@ class SNN(nn.Module):
 
 			idx = str(self.extract_index(layer))
 
-			if "fc" not in layer:
+			# Skip dropout layers when resetting neuron states
+			if "fc" not in layer and "drop" not in layer:
 
 				self.mem_rec[layer] = []
 				self.syn_rec[layer] = []
@@ -178,7 +183,8 @@ class SNN(nn.Module):
 
 	def record(self, layer):
 
-		if not "fc" in layer:
+		# Don't record for linear or dropout layers
+		if not "fc" in layer and "drop" not in layer:
 			self.mem_rec[layer].append(self.mem[layer])
 			self.spk_rec[layer].append(self.spk[layer])
 
@@ -189,15 +195,16 @@ class SNN(nn.Module):
 
 			for layer in self.layers:
 
-				if not "fc" in layer:
+				# Skip linear and dropout layers when stacking recorded tensors
+				if not "fc" in layer and "drop" not in layer:
 					self.mem_rec[layer] = torch.stack(self.mem_rec[layer], 
-											dim=0)
+							dim=0)
 					self.spk_rec[layer] = torch.stack(self.spk_rec[layer], 
-											dim=0)
+							dim=0)
 
 					if "syn" in layer:
 						self.syn_rec[layer] = torch.stack(self.syn_rec[layer], 
-											dim=0)
+							dim=0)
 
 				
 	def extract_index(self, layer_name):
@@ -269,6 +276,10 @@ class SNN(nn.Module):
 					self.spk[layer], self.syn[layer], self.mem[layer] = \
 							self.layers[layer](cur[prev_layer], self.spk[layer], 
 							self.syn[layer], self.mem[layer])
+
+				# Apply dropout layers to the output of the previous (linear) layer
+				elif "drop" in layer:
+					cur[layer] = self.layers[layer](cur[prev_layer])
 
 				prev_layer = layer
 				self.record(layer)

@@ -94,49 +94,42 @@ def int_to_hex(value, width = 8, fill = 0):
 			width, base = "x")
 
 
-def fixed_point_array(numpyArray, bitwidth, fixed_point_decimals = 0,
-	conv_type = "unsigned"):
+def fixed_point_array(numpyArray, bitwidth, fixed_point_decimals=0, conv_type="unsigned"):
+    """
+    Convert a NumPy array into fixed-point integer representation.
+    Scaled, rounded, saturated, returned as int64 array.
 
-	'''
-	Convert a NumPy array into fixed point notation.
+    Parameters
+    ----------
+    numpyArray : ndarray (float)
+    bitwidth : int
+    fixed_point_decimals : int (fp_dec)
+    conv_type : str, "signed" or "unsigned"
 
-	INPUT:
+    Returns
+    -------
+    ndarray (int64) of quantized integer values
+    """
+    scaled = np.round(numpyArray * (2 ** fixed_point_decimals))
+    fp_array = scaled.astype(np.int64)
 
-		1) numpyArray: floating point array to convert.
+    if conv_type == "signed":
+        hi = 2**(bitwidth - 1) - 1
+        lo = -2**(bitwidth - 1)
+    else:  # unsigned
+        hi = 2**bitwidth - 1
+        lo = 0
 
-		2) fixed_point_decimals: number of decimal bits in the fixed
-		point representation.
+    fp_array = np.clip(fp_array, lo, hi)
+    return fp_array.astype(np.int64)
 
-	'''
-
-	numpyArray = numpyArray * 2**fixed_point_decimals
-	fp_array = numpyArray.astype(int)
-
-	if conv_type == "signed":
-		fp_array[fp_array > 2**(bitwidth-1)-1] = 2**(bitwidth-1)-1
-		fp_array[fp_array < -2**(bitwidth-1)] = -2**(bitwidth-1)
-
-	elif conv_type == "unsigned":
-		fp_array[fp_array > 2**bitwidth-1] = 2**(bitwidth)-1
-
-	else:
-		raise ValueError("Invalid fixed-point convertion type")
-
-	return fp_array
 
 def obj_types(obj):
+    """Return the class names for an object and its inheritance chain."""
+    if obj is None:
+        return []
 
-	types = [type(obj).__name__]
-
-	for t in type(obj).__bases__:
-		types.append(t.__name__)
-
-	types = set(types)
-
-	if "object" in types:
-		types.remove("object")
-
-	return list(types)
+    return [cls.__name__ for cls in type(obj).__mro__]
 
 
 def is_iterable(obj):

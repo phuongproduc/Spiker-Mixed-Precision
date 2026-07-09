@@ -6,6 +6,7 @@ import numpy as np
 
 from .vhdl.layer import Layer
 from .vhdl.network import Network, FullAccelerator
+from .utils import fixed_point_array
 
 
 # ---------------------------------------------------------------------------
@@ -77,20 +78,27 @@ class VhdlGenerator:
                     raise TypeError(
                         f"{layer_name}.{param} phải là int, nhận được {type(val)}")
 
+            fp = cfg["fp_dec"]
+            wb = cfg["weights_bw"]
+            nb = cfg["neurons_bw"]
+            if fp > wb - 1:
+                raise ValueError(f"{layer_name}: fp_dec={fp} > weights_bw-1={wb-1}")
+            if fp > nb - 1:
+                raise ValueError(f"{layer_name}: fp_dec={fp} > neurons_bw-1={nb-1}")
+
     # ------------------------------------------------------------------
     # Sinh VHDL
     # ------------------------------------------------------------------
 
-    def generate(self, functional=True, interface=False, debug=False):
 
+    def generate(self, functional=True, interface=False, debug=False):
         vhdl_net = Network(self.net.n_cycles, debug=debug)
         self.functional = functional
 
+        ff_w = None  # khởi tạo
         for layer in self.net.layers:
-
             if "fc" in layer:
                 ff_w = self.extract_weights(layer)
-
             else:
                 vhdl_net.add(self.init_layer(layer, ff_w))
 
@@ -105,37 +113,42 @@ class VhdlGenerator:
 
     def init_layer(self, layer, ff_w):
         """
-        Tạo đối tượng Layer (VHDL) với bitwidth/fp_dec riêng của từng layer.
-
-        layer : tên internal như 'lif1', 'syn2', 'rif3' ...
-        ff_w  : weight feedforward (numpy array) lấy từ layer fc trước đó
+        Tạo đối tượng Layer (VHDL) với bitwidth/fp_dec riêng.
+        ff_w : weight feedforward (numpy array float) từ layer fc.
         """
-        # ── Tra cứu config của layer này ──────────────────────────────
-        ln  = _layer_key(layer)                 # "layer_N"
+        ln  = _layer_key(layer)
         cfg = self.optim_config[ln]
 
-        neurons_bw  = cfg["neurons_bw"]
-        weights_bw  = cfg["weights_bw"]
-        fp_dec      = cfg["fp_dec"]
+        neurons_bw = cfg["neurons_bw"]
+        weights_bw = cfg["weights_bw"]
+        fp_dec     = cfg["fp_dec"]
 
-        # ── Extract các thông số mạch ──────────────────────────────────
-        th         = np.repeat(self.extract_threshold(layer), ff_w.shape[0])
+        # Lượng tử hóa threshold
+        th_float = np.repeat(self.extract_threshold(layer), ff_w.shape[0])
+        th_int   = fixed_point_array(th_float, neurons_bw, fp_dec, conv_type="signed")
+
+        # Lượng tử hóa feedforward weight
+        ff_w_int = fixed_point_array(ff_w, weights_bw, fp_dec, conv_type="signed")
+
+        # Lượng tử hóa recurrent weight (nếu có)
+        fb_w_float = self.extract_weights(layer)  # None nếu không có
+        if fb_w_float is not None and fb_w_float.size > 0:
+            fb_w_int = fixed_point_array(fb_w_float, weights_bw, fp_dec, conv_type="signed")
+        else:
+            fb_w_int = np.zeros((ff_w.shape[0], ff_w.shape[0]), dtype=np.int64)
+
         beta_shift = self.extract_beta(layer)
         reset      = self.extract_reset(layer)
-        fb_w       = self.extract_weights(layer)
-
-        if not fb_w:
-            fb_w = torch.zeros((ff_w.shape[0], ff_w.shape[0])).numpy()
 
         return Layer(
             label       = layer,
-            w_exc       = ff_w,
-            w_inh       = fb_w,
-            v_th        = th,
-            bitwidth    = neurons_bw,   # ← per-layer (trước: global)
-            fp_decimals = fp_dec,        # ← per-layer (trước: global)
-            w_inh_bw    = weights_bw,   # ← per-layer (trước: global)
-            w_exc_bw    = weights_bw,   # ← per-layer (trước: global)
+            w_exc       = ff_w_int,          # int array
+            w_inh       = fb_w_int,          # int array
+            v_th        = th_int,            # int array
+            bitwidth    = neurons_bw,
+            fp_decimals = fp_dec,
+            w_inh_bw    = weights_bw,
+            w_exc_bw    = weights_bw,
             shift       = beta_shift,
             reset       = reset,
             functional  = self.functional
@@ -156,14 +169,18 @@ class VhdlGenerator:
         raise ValueError("Cannot compute size. I need a linear layer")
 
     def extract_weights(self, layer):
-        if "weight" in dir(self.net.layers[layer]):
+        if hasattr(self.net.layers[layer], "weight"):
             return self.net.layers[layer].weight.data.cpu().numpy()
-        elif "recurrent" in dir(self.net.layers[layer]):
+        elif hasattr(self.net.layers[layer], "recurrent") and hasattr(self.net.layers[layer].recurrent, "weight"):
             return self.net.layers[layer].recurrent.weight.data.cpu().numpy()
+        else:
+            return None
 
     def extract_threshold(self, layer):
-        if "threshold" in dir(self.net.layers[layer]):
+        if hasattr(self.net.layers[layer], "threshold"):
             return np.array([self.net.layers[layer].threshold.data.item()])
+        else:
+            return np.array([1.0])
 
     def extract_reset(self, layer):
         if "reset_mechanism" in dir(self.net.layers[layer]):
@@ -185,6 +202,8 @@ class VhdlGenerator:
             return self.pow2_shift(1 - beta)
 
     def pow2_shift(self, value):
+        if value <= 0:
+            return 0
         return int(abs(log2(value)))
 
     # ------------------------------------------------------------------

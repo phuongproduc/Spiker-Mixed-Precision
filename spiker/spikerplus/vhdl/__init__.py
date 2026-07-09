@@ -68,6 +68,7 @@ from .single_lif_bram import SingleLifBram
 from .spiker_pkg import SpikerPackage
 from .testbench import Testbench
 from .vhdl_or import Or
+from .utils import fixed_point_array
 
 # Testbenches
 # ------------------------------------------------------------------------------ 
