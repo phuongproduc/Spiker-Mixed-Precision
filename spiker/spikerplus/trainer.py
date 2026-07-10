@@ -35,11 +35,11 @@ class Trainer:
 			adam_beta2	= 0.999
 			lr			= 5e-4
 
-			self.optimizer = torch.optim.Adam(
-					self.net.parameters(),
-					lr		= lr,
-					betas	= (adam_beta1, adam_beta2),
-					weight_decay = 1e-4
+			self.optimizer = torch.optim.AdamW(
+    			self.net.parameters(),
+    			lr=1e-3,
+    			betas=(0.9, 0.999),
+    			weight_decay=5e-4
 			)
 
 		else:
@@ -118,6 +118,7 @@ class Trainer:
 
 	def train_one_epoch(self, dataloader):
 
+		running_loss = 0.0
 		accuracy = 0
 
 		# Create a green progress bar for training
@@ -139,9 +140,14 @@ class Trainer:
 
 			# Compute the loss over all time steps at once
 			loss_val = self.loss_fn(out_rec, targets)
+			running_loss += loss_val.item()
 
 			# Gradient calculation + weight update
 			loss_val.backward()
+			torch.nn.utils.clip_grad_norm_(
+    		self.net.parameters(),
+    		max_norm=1.0
+			)
 			self.optimizer.step()
 
 			accuracy += self.compute_accuracy(labels)
@@ -149,9 +155,10 @@ class Trainer:
 			# Update progress bar with the current loss
 			pbar.set_postfix({"Loss": f"{loss_val.item():.4f}"})
 
-		accuracy /= (batch_idx + 1)   # +1: batch_idx là 0-indexed
+		accuracy /= (batch_idx + 1)   # +1: batch_idx is 0-indexed
+		avg_loss = running_loss / (batch_idx + 1)
 
-		return loss_val.item(), accuracy.item()
+		return avg_loss, accuracy.item()
 
 
 	def evaluate(self, dataloader):
@@ -161,6 +168,7 @@ class Trainer:
 
 			self.net.eval()
 
+			running_loss = 0.0
 			accuracy = 0
 
 			# Create a green progress bar for evaluation
@@ -178,17 +186,17 @@ class Trainer:
 
 				# Compute the loss over all time steps at once
 				loss_val = self.loss_fn(out_rec, targets)
+				running_loss += loss_val.item()
 
 				accuracy += self.compute_accuracy(labels)
 
 				# Update progress bar with the current loss
 				pbar.set_postfix({"Loss": f"{loss_val.item():.4f}"})
 
-			accuracy /= (batch_idx + 1)   # +1: batch_idx là 0-indexed
+			accuracy /= (batch_idx + 1)   # +1: batch_idx is 0-indexed
+			avg_loss = running_loss / (batch_idx + 1)
 
-		return loss_val.item(), accuracy.item()
-
-
+		return avg_loss, accuracy.item()
 	def readout(self, labels):
 
 		if "mem" in self.readout_type:
