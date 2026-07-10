@@ -531,6 +531,17 @@ class Optimizer(Trainer, NetBuilder):
 
     # ── Build + save ──────────────────────────────────────────────────────────
 
+    def _log_weight_preview(self, limit: int = 3):
+        """Log một vài giá trị trọng số sau lượng tử hóa để kiểm tra phân bố."""
+        for key, tensor in self.net.state_dict().items():
+            if "weight" not in key or tensor.ndim < 2:
+                continue
+            preview = tensor.detach().cpu()[:min(5, tensor.shape[0]), :min(5, tensor.shape[1])]
+            logging.info(f"  {key} sample (shape={tuple(tensor.shape)}):\n{preview}")
+            limit -= 1
+            if limit <= 0:
+                break
+
     def build_quant_snn(self, layer_configs: dict):
         """Quantize state_dict rồi load vào QuantSNN mới."""
         self.net = QuantSNN(self.net_dict, layer_configs)
@@ -556,6 +567,7 @@ class Optimizer(Trainer, NetBuilder):
         self.net.load_state_dict(quant_sd)
         self.net.to(self.device)
         logging.info(f"QuantSNN built:\n{json.dumps(layer_configs, indent=4)}")
+        self._log_weight_preview()
 
     def save_best_config(self, path: str):
         """Lưu best_config ra JSON để dùng cho VhdlGenerator."""

@@ -44,6 +44,8 @@ VHDL_OUT_DIR = os.path.join(RESULTS_DIR, "SpikerSHD_MixedPrecision")
 
 # True = range hẹp (chạy nhanh, test);  False = full search (báo cáo)
 DEMO_MODE   = True
+# Budget ước lượng bộ nhớ (kbits) để giới hạn BRAM; đặt None nếu muốn bỏ qua.
+MAX_BITS    = 1600
 
 
 # ============================================================================
@@ -523,14 +525,14 @@ if __name__ == '__main__':
         # Tổng combo sau lọc _is_valid: ~200 (tương đương MNIST DEMO)
         optim_config = {
             "layer_0": {
-                "weights_bw": {"min": 8,  "max": 10},  # ≥ fp_dec+1=7
-                "neurons_bw": {"min": 8,  "max": 10},
-                "fp_dec"    : {"min": 6,  "max": 8},   # quantum ≤ 0.016, ~21% về 0
+                "weights_bw": {"min": 8,  "max": 12},  # ≥ fp_dec+1=7
+                "neurons_bw": {"min": 8,  "max": 12},
+                "fp_dec"    : {"min": 6,  "max": 9},   # quantum ≤ 0.016, ~21% về 0
             },
             "layer_1": {
-                "weights_bw": {"min": 7,  "max": 9},   # ≥ fp_dec+1=7
-                "neurons_bw": {"min": 6,  "max": 8},
-                "fp_dec"    : {"min": 6,  "max": 7},
+                "weights_bw": {"min": 7,  "max": 10},   # ≥ fp_dec+1=7
+                "neurons_bw": {"min": 6,  "max": 10},
+                "fp_dec"    : {"min": 6,  "max": 8},
             },
         }
     else:
@@ -553,9 +555,18 @@ if __name__ == '__main__':
     # ── Grid search ───────────────────────────────────────────────────────────
     log.info("=== Grid search mixed-precision ===")
     opt = Optimizer(snn, net_dict, optim_config)
-    opt.optimize(test_loader)
+    try:
+        opt.optimize(test_loader, max_bits=MAX_BITS)
+    except RuntimeError as exc:
+        log.warning(f"Không tìm thấy cấu hình phù hợp với budget {MAX_BITS} kbits: {exc}")
+        log.warning("Thử lại mà không áp dụng budget để lấy cấu hình tốt nhất...")
+        opt.optimize(test_loader)
     opt.save_best_config(os.path.join(RESULTS_DIR, "best_config.json"))
     log.info(f"Best config:\n{json.dumps(opt.best_config, indent=4)}")
+
+    best_cost = opt.bit_cost(opt.best_config, mode="baseline")
+    best_bram = opt.bram_count(opt.best_config)
+    log.info(f"Best config memory estimate: {best_cost:.1f} kbits, ~{best_bram} BRAM(36Kb)")
 
     # ── So sánh uniform vs mixed ──────────────────────────────────────────────
     def _uniform(best):
