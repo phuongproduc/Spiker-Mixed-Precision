@@ -35,7 +35,7 @@ from spikerplus.vhdl               import write_vhdl
 # ============================================================================
 DATA_DIR    = "SHD/data"
 BATCH_SIZE  = 64
-NUM_STEPS   = 100
+NUM_STEPS   = 200
 N_EPOCHS    = 80   # syn neuron cần nhiều epoch hơn lif để hội tụ
 
 MODEL_PATH  = "snn_shd.pt"
@@ -417,7 +417,7 @@ if __name__ == '__main__':
     sample   = next(iter(train_loader))
     n_cycles = sample[0].shape[0]   # timesteps
     n_inputs  = sample[0].shape[2]  # features (700 cho SHD)
-    n_hidden  = 256
+    n_hidden  = 128
     n_output  = 20                  # SHD có 20 classes
     log.info(f"n_cycles={n_cycles}  n_inputs={n_inputs}  n_output={n_output}")
 
@@ -454,34 +454,26 @@ if __name__ == '__main__':
     # ── Train / load checkpoint ───────────────────────────────────────────────
     snn = NetBuilder(net_dict).build()
     # Override dropout probability after network construction
-    snn.layers["drop1"].p = 0.1
-    snn.layers["drop2"].p = 0.1
+    snn.layers["drop1"].p = 0.4
+    snn.layers["drop2"].p = 0.4
     if os.path.exists(MODEL_PATH):
         log.info(f"=== Load checkpoint: {MODEL_PATH} ===")
         snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
     else:
         # === Huấn luyện với Early Stopping ===
-        trainer = Trainer(snn)
+        trainer = Trainer(snn, readout_type='spk_count')
         best_val_acc = 0.0
-        patience = 25
+        patience = 12
         wait = 0
         n_epochs_max = 150
 
         # Giảm learning rate
         lr = 5e-4
         weight_decay = 1e-4
-        trainer.optimizer = torch.optim.AdamW(
-            snn.parameters(),
-            lr=1e-3,
-            betas=(0.9,0.999),
-            weight_decay=5e-4
-        )
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
-            trainer.optimizer,
-            T_0=20,
-            T_mult=2,
-            eta_min=1e-5
-        )
+        trainer.optimizer = torch.optim.Adam(
+            snn.parameters(), lr=lr, betas=(0.9, 0.999), weight_decay=1e-3)
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            trainer.optimizer, mode='max', factor=0.5, patience=10)
 
         log.info(f"=== Bắt đầu huấn luyện với Early Stopping, LR={lr} ===")
         for epoch in range(n_epochs_max):
@@ -489,7 +481,7 @@ if __name__ == '__main__':
             val_loss, val_acc = trainer.evaluate(test_loader)
 
             trainer.log(epoch, train_loss, val_loss, train_acc, val_acc, start_time=None)
-            scheduler.step(epoch)
+            scheduler.step(val_acc)
 
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
