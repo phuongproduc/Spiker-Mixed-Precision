@@ -4,6 +4,7 @@ import logging
 import torch
 import torch.nn as nn
 import snntorch as snn
+from .layers.delay_linear import DelayLinear
 
 
 class SNN(nn.Module):

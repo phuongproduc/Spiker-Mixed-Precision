@@ -417,7 +417,7 @@ if __name__ == '__main__':
     sample   = next(iter(train_loader))
     n_cycles = sample[0].shape[0]   # timesteps
     n_inputs  = sample[0].shape[2]  # features (700 cho SHD)
-    n_hidden  = 128
+    n_hidden  = 200
     n_output  = 20                  # SHD có 20 classes
     log.info(f"n_cycles={n_cycles}  n_inputs={n_inputs}  n_output={n_output}")
 
@@ -461,7 +461,7 @@ if __name__ == '__main__':
         snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
     else:
         # === Huấn luyện với Early Stopping ===
-        trainer = Trainer(snn, readout_type='spk_count')
+        trainer = Trainer(snn, readout_type='mem_avg')
         best_val_acc = 0.0
         patience = 12
         wait = 0
