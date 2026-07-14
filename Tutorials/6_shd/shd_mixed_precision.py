@@ -453,6 +453,14 @@ if __name__ == '__main__':
 
     # ── Train / load checkpoint ───────────────────────────────────────────────
     snn = NetBuilder(net_dict).build()
+
+    if not os.path.exists(MODEL_PATH):
+        log.info(">>> Tiến hành phóng đại trọng số khởi tạo lớp ẩn...")
+        with torch.no_grad():
+            for name, param in snn.named_parameters():
+                if "layer_0" in name and "weight" in name:
+                    # Nhân ma trận trọng số ban đầu lên 4 hoặc 5 lần
+                    param.data.mul_(4.5)
     # Override dropout probability after network construction
     snn.layers["drop1"].p = 0.4
     snn.layers["drop2"].p = 0.4
@@ -463,7 +471,7 @@ if __name__ == '__main__':
         # === Huấn luyện với Early Stopping ===
         trainer = Trainer(snn, readout_type='mem_avg')
         best_val_acc = 0.0
-        patience = 12
+        patience = 30
         wait = 0
         n_epochs_max = 150
 
@@ -498,9 +506,44 @@ if __name__ == '__main__':
         log.info(f"Train completed. Best validation accuracy: {best_val_acc*100:.2f}%")
         log.info(f"Checkpoint saved → {MODEL_PATH}")
 
+    # ── Đo firing rate của lớp ẩn ──────────────────────────────────────────────
+    def measure_firing_rate(net, dataloader, hidden_layer_name='syn1'):
+        """
+        Tính firing rate trung bình của một layer neuron trên toàn bộ test set.
+        Trả về giá trị float trong khoảng [0, 1].
+        """
+        net.eval()
+        total_spikes = 0
+        total_neurons = 0
+        total_steps = 0
+        # Lấy device từ tham số đầu tiên
+        device = next(net.parameters()).device
+
+        with torch.no_grad():
+            for data, _ in dataloader:
+                # Đảm bảo shape: (time, batch, features)
+                if data.dim() == 3 and data.shape[1] == net.n_cycles:
+                    data = data.permute(1, 0, 2)
+                data = data.to(device)
+                net(data)
+                
+                # Lấy spike tensor của layer cần đo
+                spk = net.spk_rec[hidden_layer_name]  # shape: (time, batch, n_neurons)
+                total_spikes += spk.sum().item()
+                total_neurons += spk.shape[1] * spk.shape[2]  # batch * n_neurons
+                total_steps += spk.shape[0]  # số timesteps
+
+        firing_rate = total_spikes / (total_neurons * total_steps)
+        return firing_rate
+
+    # Sử dụng ngay sau khi có mô hình float32 (snn)
+    fr = measure_firing_rate(snn, test_loader, 'syn1')
+    print(f"\n🔥 Firing rate của lớp ẩn (syn1): {fr:.4f} ({fr*100:.2f}%)")
+
     # ── Float32 baseline ──────────────────────────────────────────────────────
     log.info("=== Float32 baseline ===")
-    _, acc_float = Trainer(snn).evaluate(test_loader)
+    # Dùng cùng readout_type như khi huấn luyện
+    _, acc_float = Trainer(snn, readout_type='mem_avg').evaluate(test_loader)
     log.info(f"Float32 accuracy: {acc_float*100:.2f}%")
 
     # ── Diagnostic: weight range để verify fp_dec phù hợp ──────────────────────
