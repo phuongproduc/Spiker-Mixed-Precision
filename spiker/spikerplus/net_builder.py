@@ -71,7 +71,8 @@ class SNN(nn.Module):
 						beta			= 0.,
 						threshold		= net_dict[key]["threshold"],
 						learn_threshold	= net_dict[key]["learn_threshold"],
-						reset_mechanism = net_dict[key]["reset_mechanism"]
+						reset_mechanism = net_dict[key]["reset_mechanism"],
+						spike_grad      = snn.surrogate.fast_sigmoid(slope=25)
 					)
 
 				elif net_dict[key]["neuron_model"] == "lif":
@@ -83,7 +84,8 @@ class SNN(nn.Module):
 						learn_beta		= net_dict[key]["learn_beta"],
 						threshold		= net_dict[key]["threshold"],
 						learn_threshold	= net_dict[key]["learn_threshold"],
-						reset_mechanism = net_dict[key]["reset_mechanism"]
+						reset_mechanism = net_dict[key]["reset_mechanism"],
+						spike_grad      = snn.surrogate.fast_sigmoid(slope=25)
 					)
 
 				elif net_dict[key]["neuron_model"] == "syn":
@@ -97,7 +99,8 @@ class SNN(nn.Module):
 						learn_beta		= net_dict[key]["learn_beta"],
 						threshold		= net_dict[key]["threshold"],
 						learn_threshold	= net_dict[key]["learn_threshold"],
-						reset_mechanism = net_dict[key]["reset_mechanism"]
+						reset_mechanism = net_dict[key]["reset_mechanism"],
+						spike_grad      = snn.surrogate.fast_sigmoid(slope=25)
 					)
 
 				elif net_dict[key]["neuron_model"] == "rif":
@@ -109,7 +112,8 @@ class SNN(nn.Module):
 						beta			= 0.,
 						threshold		= net_dict[key]["threshold"],
 						learn_threshold	= net_dict[key]["learn_threshold"],
-						reset_mechanism = net_dict[key]["reset_mechanism"]
+						reset_mechanism = net_dict[key]["reset_mechanism"],
+						spike_grad      = snn.surrogate.fast_sigmoid(slope=25)
 					)
 
 				elif net_dict[key]["neuron_model"] == "rlif":
@@ -122,7 +126,8 @@ class SNN(nn.Module):
 						learn_beta		= net_dict[key]["learn_beta"],
 						threshold		= net_dict[key]["threshold"],
 						learn_threshold	= net_dict[key]["learn_threshold"],
-						reset_mechanism = net_dict[key]["reset_mechanism"]
+						reset_mechanism = net_dict[key]["reset_mechanism"],
+						spike_grad      = snn.surrogate.fast_sigmoid(slope=25)
 					)
 
 				elif net_dict[key]["neuron_model"] == "rsyn":
@@ -137,7 +142,8 @@ class SNN(nn.Module):
 						learn_beta		= net_dict[key]["learn_beta"],
 						threshold		= net_dict[key]["threshold"],
 						learn_threshold	= net_dict[key]["learn_threshold"],
-						reset_mechanism = net_dict[key]["reset_mechanism"]
+						reset_mechanism = net_dict[key]["reset_mechanism"],
+						spike_grad      = snn.surrogate.fast_sigmoid(slope=25)
 					)
 
 				else:

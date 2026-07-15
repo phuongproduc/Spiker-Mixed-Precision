@@ -417,7 +417,7 @@ if __name__ == '__main__':
     sample   = next(iter(train_loader))
     n_cycles = sample[0].shape[0]   # timesteps
     n_inputs  = sample[0].shape[2]  # features (700 cho SHD)
-    n_hidden  = 200
+    n_hidden  = 512
     n_output  = 20                  # SHD có 20 classes
     log.info(f"n_cycles={n_cycles}  n_inputs={n_inputs}  n_output={n_output}")
 
@@ -429,14 +429,14 @@ if __name__ == '__main__':
         # Paper Sec 2.2: "II-order LIF excels in handling input sequences
         # with high temporal information content" → bắt buộc cho audio/SHD
         "layer_0"  : {
-            "neuron_model"   : "syn",    # II-order LIF thay vì I-order
+            "neuron_model"   : "rlif",    # II-order LIF thay vì I-order
             "n_neurons"      : n_hidden,
             "alpha"          : 0.9,      # synaptic decay
             "learn_alpha"    : False,
             "beta"           : 0.9,   # membrane decay
-            "learn_beta"     : False,
-            "threshold"      : 1.,
-            "learn_threshold": False,
+            "learn_beta"     : True,
+            "threshold"      : 0.8,
+            "learn_threshold": True,
             "reset_mechanism": "subtract",
         },
         # Readout: I-order LIF (tích lũy spike, không cần temporal dynamics)
@@ -444,9 +444,9 @@ if __name__ == '__main__':
             "neuron_model"   : "lif",
             "n_neurons"      : n_output,
             "beta"           : 0.9375,
-            "learn_beta"     : False,
-            "threshold"      : 1.,
-            "learn_threshold": False,
+            "learn_beta"     : True,
+            "threshold"      : 0.8,
+            "learn_threshold": True,
             "reset_mechanism": "none",
         },
     }
@@ -456,14 +456,14 @@ if __name__ == '__main__':
 
     if not os.path.exists(MODEL_PATH):
         log.info(">>> Tiến hành phóng đại trọng số khởi tạo lớp ẩn...")
-        with torch.no_grad():
-            for name, param in snn.named_parameters():
-                if "layer_0" in name and "weight" in name:
+        #with torch.no_grad():
+            #for name, param in snn.named_parameters():
+                #if "layer_0" in name and "weight" in name:
                     # Nhân ma trận trọng số ban đầu lên 4 hoặc 5 lần
-                    param.data.mul_(4.5)
+                    #param.data.mul_(4.5)
     # Override dropout probability after network construction
-    snn.layers["drop1"].p = 0.4
-    snn.layers["drop2"].p = 0.4
+    snn.layers["drop1"].p = 0.2
+    snn.layers["drop2"].p = 0.2
     if os.path.exists(MODEL_PATH):
         log.info(f"=== Load checkpoint: {MODEL_PATH} ===")
         snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
@@ -473,15 +473,15 @@ if __name__ == '__main__':
         best_val_acc = 0.0
         patience = 30
         wait = 0
-        n_epochs_max = 150
+        n_epochs_max = 200
 
         # Giảm learning rate
-        lr = 5e-4
+        lr = 1e-4
         weight_decay = 1e-4
         trainer.optimizer = torch.optim.Adam(
-            snn.parameters(), lr=lr, betas=(0.9, 0.999), weight_decay=1e-3)
+            snn.parameters(), lr=lr, betas=(0.9, 0.999), weight_decay=5e-5)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-            trainer.optimizer, mode='max', factor=0.5, patience=10)
+            trainer.optimizer, mode='max', factor=0.5, patience=15)
 
         log.info(f"=== Bắt đầu huấn luyện với Early Stopping, LR={lr} ===")
         for epoch in range(n_epochs_max):
@@ -507,7 +507,7 @@ if __name__ == '__main__':
         log.info(f"Checkpoint saved → {MODEL_PATH}")
 
     # ── Đo firing rate của lớp ẩn ──────────────────────────────────────────────
-    def measure_firing_rate(net, dataloader, hidden_layer_name='syn1'):
+    def measure_firing_rate(net, dataloader, hidden_layer_name='rlif1'):
         """
         Tính firing rate trung bình của một layer neuron trên toàn bộ test set.
         Trả về giá trị float trong khoảng [0, 1].
@@ -537,8 +537,8 @@ if __name__ == '__main__':
         return firing_rate
 
     # Sử dụng ngay sau khi có mô hình float32 (snn)
-    fr = measure_firing_rate(snn, test_loader, 'syn1')
-    print(f"\n🔥 Firing rate của lớp ẩn (syn1): {fr:.4f} ({fr*100:.2f}%)")
+    fr = measure_firing_rate(snn, test_loader, 'rlif1')
+    print(f"\n🔥 Firing rate của lớp ẩn (rlif1): {fr:.4f} ({fr*100:.2f}%)")
 
     # ── Float32 baseline ──────────────────────────────────────────────────────
     log.info("=== Float32 baseline ===")
@@ -644,6 +644,76 @@ if __name__ == '__main__':
         results_dir     = RESULTS_DIR,
         log_path        = log_path,
     )
+    # =====================================================================
+    # QUANTIZATION-AWARE DECAY (QAD) & FINE-TUNING
+    # =====================================================================
+
+    # 1. Khởi tạo trainer cho mạng lượng tử hóa tốt nhất (opt.net) để fine-tune
+    # Điều này đảm bảo 'trainer' luôn tồn tại dù bạn có load checkpoint hay không!
+    trainer_q = Trainer(opt.net, readout_type='mem_avg', sparsity_weight=1e-3)
+    
+    # Định nghĩa các mốc decay mà VHDL Generator hỗ trợ (dựa trên pow2_shift)
+    # shift = int(abs(log2(1 - decay))) -> decay = 1 - 2^(-shift)
+    valid_shifts = np.array([1, 2, 3, 4, 5, 6]) 
+    valid_decays = 1.0 - (2.0 ** (-valid_shifts)) 
+    # Các mốc thực tế: [0.5, 0.75, 0.875, 0.9375, 0.96875, 0.984375]
+
+    def round_to_hardware_decay(val):
+        """Tìm giá trị decay phần cứng gần nhất với giá trị float đã học"""
+        idx = np.abs(valid_decays - val).argmin()
+        return float(valid_decays[idx])
+
+    print("\n--- BẮT ĐẦU QUÁ TRÌNH LÀM TRÒN DECAY VỀ MỐC PHẦN CỨNG ---")
+
+    # 2. Đọc mô hình tốt nhất sau lượng tử (opt.net) và chuyển sang chế độ eval
+    opt.net.eval()
+
+    # Tiến hành ép cứng các tham số alpha/beta về mốc Power-of-Two trực tiếp trên opt.net
+    with torch.no_grad():
+        for name, param in opt.net.named_parameters():
+            if "beta" in name or "alpha" in name:
+                original_val = param.data.item()
+                rounded_val = round_to_hardware_decay(original_val)
+                
+                # Gán giá trị đã làm tròn ngược lại vào tham số mô hình
+                param.fill_(rounded_val)
+                # KHÓA THAM SỐ: Không cho phép học hay cập nhật decay này nữa
+                param.requires_grad = False 
+                
+                # Tính toán shift tương ứng mà VHDL sẽ nhận được[cite: 3]
+                calculated_shift = int(abs(np.log2(1.0 - rounded_val)))[cite: 3]
+                print(f"-> {name}: {original_val:.6f}  ==> Làm tròn: {rounded_val:.6f} (VHDL Shift: {calculated_shift})")[cite: 3]
+
+    # 3. Tiến hành Fine-tuning (Học bù) trực tiếp trên opt.net trong 3 Epochs
+    # Lúc này, chỉ có các ma trận trọng số (weights) được cập nhật để thích ứng với các mức decay mới
+    print("\n--- BẮT ĐẦU FINE-TUNING ĐỂ BÙ ĐẮP SAI SỐ (WEIGHTS UPDATE ONLY) ---")
+    opt.net.train() # Chuyển mô hình lượng tử về lại chế độ huấn luyện
+
+    # Cấu hình optimizer riêng cho pha fine-tune của opt.net với Learning Rate rất nhỏ
+    fine_tune_lr = 1e-5 
+    trainer_q.optimizer = torch.optim.Adam(
+        filter(lambda p: p.requires_grad, opt.net.parameters()), 
+        lr=fine_tune_lr, 
+        weight_decay=5e-5
+    )
+
+    fine_tune_epochs = 3
+    for epoch in range(fine_tune_epochs):
+        # Truyền đầy đủ dataloader vào các hàm train và evaluate
+        train_loss, train_acc = trainer_q.train_one_epoch(train_loader) 
+        val_loss, val_acc = trainer_q.evaluate(test_loader) 
+        print(f"Fine-tune Epoch {epoch+1}/{fine_tune_epochs} - Train Acc: {train_acc:.2f}% | Val Acc: {val_acc:.2f}%")
+
+    print("\n--- HOÀN THÀNH FINE-TUNING ---")
+    opt.net.eval()
+
+    # ── Sinh VHDL từ mô hình opt.net đã được fine-tune ────────────────────────
+    log.info("=== Sinh VHDL ===")
+    gen = VhdlGenerator(opt.net, opt.best_config)
+    write_vhdl(gen.generate(functional=True, interface=True),
+               output_dir=VHDL_OUT_DIR)
+    log.info(f"VHDL → {VHDL_OUT_DIR}/")
+    log.info("=== Hoàn thành ===")
 
     # ── Sinh VHDL ─────────────────────────────────────────────────────────────
     log.info("=== Sinh VHDL ===")

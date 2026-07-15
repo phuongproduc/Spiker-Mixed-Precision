@@ -12,399 +12,432 @@ from .vhdltools.if_statement import If
 
 class LIFneuronDP(VHDLblock):
 
-	def __init__(self, bitwidth = 16, w_inh_bw = 16, w_exc_bw = 16,
-			shift = 10, reset = "fixed", debug = False, 
-			debug_list = []):
-
-		self.reset_types = [
-			"fixed",
-			"subtractive",
-			"none"
-		]
-		
-		if reset not in self.reset_types:
-			raise ValueError(str(reset) + " reset type not "
-					"allowed")
-
-		self.reset = reset
-
-		self.name = "neuron_dp_" + self.reset
-
-		self.shifter			= Shifter(
-							bitwidth = bitwidth,
-							shift = shift)
-
-		self.mux4to1_signed		= Mux(
-							n_in = 4,
-							in_type = "signed",
-							bitwidth =
-							bitwidth)
-
-		self.add_sub			= AddSub(
-							bitwidth = bitwidth,
-							saturated = True)
-
-		if self.reset == "fixed":
-			self.mux2to1_signed	= Mux(
-							n_in = 2,
-							in_type = "signed",
-							bitwidth =
-							bitwidth
-						)
-
-		self.reg_signed_sync_rst	= Reg(
-							bitwidth = bitwidth,
-							reg_type = "signed",
-							rst = "sync")
-
-		self.cmp_gt			= Cmp(
-							bitwidth = bitwidth)
-
-		self.bitwidth = bitwidth
-		self.w_exc_bw = w_exc_bw
-		self.w_inh_bw = w_inh_bw
-		self.shift = shift
-		self.components = sub_components(self)
-
-		super().__init__(entity_name = self.name)
-		self.vhdl(debug = debug, debug_list = debug_list)
-
-
-	def vhdl(self, debug = False, debug_list = []):
-
-		# Libraries and packages
-		self.library.add("ieee")
-		self.library["ieee"].package.add("std_logic_1164")
-		self.library["ieee"].package.add("numeric_std")
-
-
-		# Generics
-		self.entity.generic.add(
-			name		= "neuron_bit_width", 
-			gen_type	= "integer",
-			value		= str(self.bitwidth))
-
-
-		if self.w_inh_bw < self.bitwidth:
-			self.entity.generic.add(
-				name		= "inh_weights_bit_width",
-				gen_type	= "integer",
-				value		= str(
-						self.w_inh_bw))
-
-		if self.w_exc_bw < self.bitwidth:
-			self.entity.generic.add(
-				name		= "exc_weights_bit_width",
-				gen_type	= "integer",
-				value		= str(
-						self.w_exc_bw))
-
-		self.entity.generic.add(
-			name		= "shift",
-			gen_type	= "integer",
-			value		= str(self.shift))
-
-		# Input parameters
-		self.entity.port.add(
-			name 		= "v_th", 
-			direction	= "in",
-			port_type	= "signed(neuron_bit_width-1 downto 0)")
-
-		if self.reset == "fixed":
-			self.entity.port.add(
-				name 		= "v_reset", 
-				direction	= "in",
-				port_type	= "signed(neuron_bit_width-1 "
-						"downto 0)")
-
-		if self.w_inh_bw < self.bitwidth:
-			self.entity.port.add(
-				name 		= "inh_weight",
-				direction	= "in",
-				port_type	= "signed("
-					"inh_weights_bit_width-1 downto 0)")
-		elif self.w_inh_bw == self.bitwidth:
-			self.entity.port.add(
-				name 		= "inh_weight",
-				direction	= "in",
-				port_type	= "signed(neuron_bit_width-1 "
-							"downto 0)")
-		else:
-			raise ValueError("Inhibitory weight bit-width cannot "
-					"be larger than the neuron's one")
-			
-
-		if self.w_exc_bw < self.bitwidth:
-			self.entity.port.add(
-				name 		= "exc_weight",
-				direction	= "in",
-				port_type	= "signed("
-					"exc_weights_bit_width-1 downto 0)")
-
-		elif self.w_exc_bw == self.bitwidth:
-			self.entity.port.add(
-				name 		= "exc_weight",
-				direction	= "in",
-				port_type	= "signed(neuron_bit_width-1 "
-							"downto 0)")
-		else:
-			raise ValueError("Excitatory weight bit-width cannot "
-					"be larger than the neuron's one")
-
-		# Input controls
-		self.entity.port.add(
-			name 		= "clk", 
-			direction	= "in", 
-			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "update_sel",
-			direction	= "in", 
-			port_type	= "std_logic_vector(1 downto 0)")
-		self.entity.port.add(
-			name 		= "add_or_sub", 
-			direction	= "in", 
-			port_type	= "std_logic")
-
-		if self.reset == "fixed":
-			self.entity.port.add(
-				name 		= "v_update",
-				direction	= "in",
-				port_type	= "std_logic")
-
-		self.entity.port.add(
-			name 		= "v_en",
-			direction	= "in",
-			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "v_rst_n",
-			direction	= "in",
-			port_type	= "std_logic")
-
-
-		# Output
-		self.entity.port.add(
-			name 		= "exceed_v_th",
-			direction	= "out",
-			port_type	= "std_logic")
-		
-
-		# Signals
-		self.architecture.signal.add(
-			name		= "update",
-			signal_type	= "signed(neuron_bit_width-1 downto 0)")
-
-		if self.reset == "fixed":
-			self.architecture.signal.add(
-				name		= "update_value",
-				signal_type	= "signed(neuron_bit_width-1 "
-						"downto 0)")
-
-		self.architecture.signal.add(
-			name		= "v_value",
-			signal_type	= "signed(neuron_bit_width-1 downto 0)")
-
-		self.architecture.signal.add(
-			name		= "v",
-			signal_type	= "signed(neuron_bit_width-1 downto 0)")
-
-		self.architecture.signal.add(
-			name		= "v_shifted",
-			signal_type	= "signed(neuron_bit_width-1 downto 0)")
-
-
-		# Components
-		self.architecture.component.add(self.shifter)
-		self.architecture.component.add(self.add_sub)
-		self.architecture.component.add(self.mux4to1_signed)
-		self.architecture.component.add(self.add_sub)
-
-		if self.reset == "fixed":
-			self.architecture.component.add(self.mux2to1_signed)
-
-		self.architecture.component.add(self.reg_signed_sync_rst)
-		self.architecture.component.add(self.cmp_gt)
-
-
-		# Shifter
-		self.architecture.instances.add(self.shifter, "v_shifter")
-		self.architecture.instances["v_shifter"].generic_map()
-		self.architecture.instances["v_shifter"].g_map.add("N",
-				"neuron_bit_width")
-		self.architecture.instances["v_shifter"].port_map("pos", "v",
-				"v_shifted")
-
-
-		# Multiplexer 4 to 1 signed
-		self.architecture.instances.add(self.mux4to1_signed,
-				"update_mux")
-		self.architecture.instances["update_mux"].generic_map()
-		self.architecture.instances["update_mux"].g_map.add("bitwidth",
-				"neuron_bit_width")
-		self.architecture.instances["update_mux"].port_map(mode = "no")
-		self.architecture.instances["update_mux"].p_map.add("mux_sel",
-				"update_sel")
-
-		if self.reset == "fixed":
-			self.architecture.instances["update_mux"].p_map.add(
-					"in0", "(others => '0')")
-
-		elif self.reset == "subtractive":
-			self.architecture.instances["update_mux"].p_map.add(
-					"in0", "v_th")
-
-		elif self.reset == "none":
-			self.architecture.instances["update_mux"].p_map.add(
-					"in0", "(others => '0')")
-
-
-		self.architecture.instances["update_mux"].p_map.add("in1",
-				"v_shifted")
-
-		if self.w_exc_bw < self.bitwidth:
-
-			self.architecture.signal.add(
-				name		= "in2_signal",
-				signal_type	= "signed(neuron_bit_width-1 downto 0)"
-			)
-
-			self.architecture.bodyCodeHeader.add(
-				"in2_signal(neuron_bit_width-1 downto exc_weights_bit_width)" +
-				" <= (others => exc_weight(exc_weights_bit_width-1))",
-				line_end = ";\n"
-			)
-
-			self.architecture.bodyCodeHeader.add(
-				"in2_signal(exc_weights_bit_width-1 downto 0)" +
-				" <= exc_weight",
-				line_end = ";\n"
-			)
-
-			self.architecture.instances["update_mux"].p_map.add(
-					"in2", "in2_signal")
-
-		elif self.w_exc_bw == self.bitwidth:
-			self.architecture.instances["update_mux"].p_map.add(
-					"in2", "exc_weight")
-
-		else:
-			raise ValueError("Excitatory weight bit-width cannot "
-					"be larger than the neuron's one")
-
-
-		if self.w_inh_bw < self.bitwidth:
-
-			self.architecture.signal.add(
-				name		= "in3_signal",
-				signal_type	= "signed(neuron_bit_width-1 downto 0)"
-			)
-
-			self.architecture.bodyCodeHeader.add(
-				"in3_signal(neuron_bit_width-1 downto inh_weights_bit_width)" +
-				" <= (others => inh_weight(inh_weights_bit_width-1))",
-				line_end = ";\n"
-			)
-
-			self.architecture.bodyCodeHeader.add(
-				"in3_signal(inh_weights_bit_width-1 downto 0)" +
-				" <= inh_weight",
-				line_end = ";\n"
-			)
-
-			self.architecture.instances["update_mux"].p_map.add(
-					"in3", "in3_signal")
-
-		elif self.w_inh_bw == self.bitwidth:
-			self.architecture.instances["update_mux"].p_map.add(
-					"in3", "inh_weight")
-
-		else:
-			raise ValueError("Inhibitory weight bit-width cannot "
-					"be larger than the neuron's one")
-
-
-		
-		self.architecture.instances["update_mux"].p_map.add("mux_out",
-				"update")
-
-
-		# Adder/subtractor
-		self.architecture.instances.add(self.add_sub, "update_add_sub")
-		self.architecture.instances["update_add_sub"].generic_map()
-		self.architecture.instances["update_add_sub"].g_map.add("N",
-				"neuron_bit_width")
-		self.architecture.instances["update_add_sub"].port_map()
-		self.architecture.instances["update_add_sub"].p_map.add("in0",
-				"v")
-		self.architecture.instances["update_add_sub"].p_map.add("in1",
-				"update")
-
-		if self.reset == "fixed":
-			self.architecture.instances["update_add_sub"].p_map.add(
-					"add_sub_out", "update_value")
-
-		else:
-			self.architecture.instances["update_add_sub"].p_map.add(
-					"add_sub_out", "v_value")
-
-
-
-		# Multiplexer 2 to 1 signed
-		if self.reset == "fixed":
-			self.architecture.instances.add(self.mux2to1_signed, 
-					"v_mux")
-			self.architecture.instances["v_mux"].generic_map()
-			self.architecture.instances["v_mux"].g_map.add(
-					"bitwidth", "neuron_bit_width")
-			self.architecture.instances["v_mux"].port_map()
-			self.architecture.instances["v_mux"].p_map.add(
-					"mux_sel", "v_update")
-			self.architecture.instances["v_mux"].p_map.add("in0",
-					"v_reset")
-			self.architecture.instances["v_mux"].p_map.add("in1",
-					"update_value")
-			self.architecture.instances["v_mux"].p_map.add(
-					"mux_out", "v_value")
-
-
-		# Signed register with synchronous reset
-		self.architecture.instances.add(self.reg_signed_sync_rst,
-				"v_reg")
-		self.architecture.instances["v_reg"].generic_map()
-		self.architecture.instances["v_reg"].g_map.add("N",
-				"neuron_bit_width")
-		self.architecture.instances["v_reg"].port_map()
-		self.architecture.instances["v_reg"].p_map.add("en",
-				"v_en")
-		self.architecture.instances["v_reg"].p_map.add("rst_n",
-				"v_rst_n")
-		self.architecture.instances["v_reg"].p_map.add("reg_in",
-				"v_value")
-		self.architecture.instances["v_reg"].p_map.add("reg_out",
-				"v")
-
-		
-		# Signed comparator 
-		self.architecture.instances.add(self.cmp_gt,
-				"fire_cmp")
-		self.architecture.instances["fire_cmp"].generic_map()
-		self.architecture.instances["fire_cmp"].g_map.add("N",
-				"neuron_bit_width")
-		self.architecture.instances["fire_cmp"].port_map()
-		self.architecture.instances["fire_cmp"].p_map.add("in0",
-				"v")
-		self.architecture.instances["fire_cmp"].p_map.add("in1",
-				"v_th")
-		self.architecture.instances["fire_cmp"].p_map.add("cmp_out",
-				"exceed_v_th")
-
-		# Debug
-		if debug:
-			debug_component(self, debug_list)
-
-
-	def write_file_all(self, output_dir = "output", rm = False):
-		write_file_all(self, output_dir = output_dir, rm = rm)
-
+    def __init__(self, bitwidth = 16, w_inh_bw = 16, w_exc_bw = 16,
+            shift = 10, reset = "fixed", debug = False, 
+            debug_list = []):
+
+        self.reset_types = [
+            "fixed",
+            "subtractive",
+            "none"
+        ]
+        
+        if reset not in self.reset_types:
+            raise ValueError(str(reset) + " reset type not "
+                    "allowed")
+
+        self.reset = reset
+
+        self.name = "neuron_dp_" + self.reset
+
+        self.shifter            = Shifter(
+                            bitwidth = bitwidth,
+                            shift = shift)
+
+        self.mux4to1_signed     = Mux(
+                            n_in = 4,
+                            in_type = "signed",
+                            bitwidth =
+                            bitwidth)
+
+        # Thêm bộ cộng cho exc + rec
+        self.add_exc_rec        = AddSub(
+                            bitwidth = bitwidth,
+                            saturated = True)
+
+        self.add_sub            = AddSub(
+                            bitwidth = bitwidth,
+                            saturated = True)
+
+        if self.reset == "fixed":
+            self.mux2to1_signed = Mux(
+                            n_in = 2,
+                            in_type = "signed",
+                            bitwidth =
+                            bitwidth
+                        )
+
+        self.reg_signed_sync_rst    = Reg(
+                            bitwidth = bitwidth,
+                            reg_type = "signed",
+                            rst = "sync")
+
+        self.cmp_gt            = Cmp(
+                            bitwidth = bitwidth)
+
+        self.bitwidth = bitwidth
+        self.w_exc_bw = w_exc_bw
+        self.w_inh_bw = w_inh_bw
+        self.shift = shift
+        self.components = sub_components(self)
+
+        super().__init__(entity_name = self.name)
+        self.vhdl(debug = debug, debug_list = debug_list)
+
+
+    def vhdl(self, debug = False, debug_list = []):
+
+        # Libraries and packages
+        self.library.add("ieee")
+        self.library["ieee"].package.add("std_logic_1164")
+        self.library["ieee"].package.add("numeric_std")
+
+
+        # Generics
+        self.entity.generic.add(
+            name        = "neuron_bit_width", 
+            gen_type    = "integer",
+            value       = str(self.bitwidth))
+
+
+        if self.w_inh_bw < self.bitwidth:
+            self.entity.generic.add(
+                name        = "inh_weights_bit_width",
+                gen_type    = "integer",
+                value       = str(
+                        self.w_inh_bw))
+
+        if self.w_exc_bw < self.bitwidth:
+            self.entity.generic.add(
+                name        = "exc_weights_bit_width",
+                gen_type    = "integer",
+                value       = str(
+                        self.w_exc_bw))
+
+        # Thêm generic cho rec weights (dùng chung với exc để đơn giản, nhưng có thể tách)
+        self.entity.generic.add(
+            name        = "rec_weights_bit_width",
+            gen_type    = "integer",
+            value       = str(self.w_exc_bw)   # dùng chung với exc
+
+        self.entity.generic.add(
+            name        = "shift",
+            gen_type    = "integer",
+            value       = str(self.shift))
+
+        # Input parameters
+        self.entity.port.add(
+            name        = "v_th", 
+            direction   = "in",
+            port_type   = "signed(neuron_bit_width-1 downto 0)")
+
+        if self.reset == "fixed":
+            self.entity.port.add(
+                name        = "v_reset", 
+                direction   = "in",
+                port_type   = "signed(neuron_bit_width-1 "
+                        "downto 0)")
+
+        # Inhibitory weight
+        if self.w_inh_bw < self.bitwidth:
+            self.entity.port.add(
+                name        = "inh_weight",
+                direction   = "in",
+                port_type   = "signed("
+                    "inh_weights_bit_width-1 downto 0)")
+        elif self.w_inh_bw == self.bitwidth:
+            self.entity.port.add(
+                name        = "inh_weight",
+                direction   = "in",
+                port_type   = "signed(neuron_bit_width-1 "
+                            "downto 0)")
+        else:
+            raise ValueError("Inhibitory weight bit-width cannot "
+                    "be larger than the neuron's one")
+            
+        # Excitatory weight
+        if self.w_exc_bw < self.bitwidth:
+            self.entity.port.add(
+                name        = "exc_weight",
+                direction   = "in",
+                port_type   = "signed("
+                    "exc_weights_bit_width-1 downto 0)")
+        elif self.w_exc_bw == self.bitwidth:
+            self.entity.port.add(
+                name        = "exc_weight",
+                direction   = "in",
+                port_type   = "signed(neuron_bit_width-1 "
+                            "downto 0)")
+        else:
+            raise ValueError("Excitatory weight bit-width cannot "
+                    "be larger than the neuron's one")
+
+        # ================ THÊM CỔNG REC_WEIGHT ================
+        # Recurrent weight (cùng bitwidth với exc)
+        self.entity.port.add(
+            name        = "rec_weight",
+            direction   = "in",
+            port_type   = "signed(rec_weights_bit_width-1 downto 0)"
+        )
+        # ======================================================
+
+        # Input controls
+        self.entity.port.add(
+            name        = "clk", 
+            direction   = "in", 
+            port_type   = "std_logic")
+        self.entity.port.add(
+            name        = "update_sel",
+            direction   = "in", 
+            port_type   = "std_logic_vector(1 downto 0)")
+        self.entity.port.add(
+            name        = "add_or_sub", 
+            direction   = "in", 
+            port_type   = "std_logic")
+
+        if self.reset == "fixed":
+            self.entity.port.add(
+                name        = "v_update",
+                direction   = "in",
+                port_type   = "std_logic")
+
+        self.entity.port.add(
+            name        = "v_en",
+            direction   = "in",
+            port_type   = "std_logic")
+        self.entity.port.add(
+            name        = "v_rst_n",
+            direction   = "in",
+            port_type   = "std_logic")
+
+
+        # Output
+        self.entity.port.add(
+            name        = "exceed_v_th",
+            direction   = "out",
+            port_type   = "std_logic")
+        
+
+        # Signals
+        self.architecture.signal.add(
+            name        = "update",
+            signal_type = "signed(neuron_bit_width-1 downto 0)")
+
+        if self.reset == "fixed":
+            self.architecture.signal.add(
+                name        = "update_value",
+                signal_type = "signed(neuron_bit_width-1 "
+                        "downto 0)")
+
+        self.architecture.signal.add(
+            name        = "v_value",
+            signal_type = "signed(neuron_bit_width-1 downto 0)")
+
+        self.architecture.signal.add(
+            name        = "v",
+            signal_type = "signed(neuron_bit_width-1 downto 0)")
+
+        self.architecture.signal.add(
+            name        = "v_shifted",
+            signal_type = "signed(neuron_bit_width-1 downto 0)")
+
+        # ========== Thêm tín hiệu exc_plus_rec ==========
+        self.architecture.signal.add(
+            name        = "exc_plus_rec",
+            signal_type = "signed(neuron_bit_width-1 downto 0)"
+        )
+        # ================================================
+
+
+        # Components
+        self.architecture.component.add(self.shifter)
+        self.architecture.component.add(self.add_exc_rec)   # mới
+        self.architecture.component.add(self.add_sub)
+        self.architecture.component.add(self.mux4to1_signed)
+
+        if self.reset == "fixed":
+            self.architecture.component.add(self.mux2to1_signed)
+
+        self.architecture.component.add(self.reg_signed_sync_rst)
+        self.architecture.component.add(self.cmp_gt)
+
+
+        # Shifter
+        self.architecture.instances.add(self.shifter, "v_shifter")
+        self.architecture.instances["v_shifter"].generic_map()
+        self.architecture.instances["v_shifter"].g_map.add("N",
+                "neuron_bit_width")
+        self.architecture.instances["v_shifter"].port_map("pos", "v",
+                "v_shifted")
+
+
+        # ========== Bộ cộng exc + rec ==========
+        self.architecture.instances.add(self.add_exc_rec, "add_exc_rec")
+        self.architecture.instances["add_exc_rec"].generic_map()
+        self.architecture.instances["add_exc_rec"].g_map.add("N",
+                "neuron_bit_width")
+        self.architecture.instances["add_exc_rec"].port_map()
+        self.architecture.instances["add_exc_rec"].p_map.add("add_or_sub", "'0'")  # luôn cộng
+        # Kết nối exc_weight và rec_weight (cần mở rộng bit nếu cần)
+        # Ta sẽ chuyển đổi bitwidth bên ngoài, nhưng ở đây vì cả hai đều có cùng bitwidth,
+        # nếu khác thì cần mở rộng. Ta giả định cùng bitwidth (weights_bw)
+        self.architecture.instances["add_exc_rec"].p_map.add("in0", "exc_weight")
+        self.architecture.instances["add_exc_rec"].p_map.add("in1", "rec_weight")
+        self.architecture.instances["add_exc_rec"].p_map.add("add_sub_out", "exc_plus_rec")
+        # ==========================================
+
+
+        # Multiplexer 4 to 1 signed
+        self.architecture.instances.add(self.mux4to1_signed,
+                "update_mux")
+        self.architecture.instances["update_mux"].generic_map()
+        self.architecture.instances["update_mux"].g_map.add("bitwidth",
+                "neuron_bit_width")
+        self.architecture.instances["update_mux"].port_map(mode = "no")
+        self.architecture.instances["update_mux"].p_map.add("mux_sel",
+                "update_sel")
+
+        if self.reset == "fixed":
+            self.architecture.instances["update_mux"].p_map.add(
+                    "in0", "(others => '0')")
+
+        elif self.reset == "subtractive":
+            self.architecture.instances["update_mux"].p_map.add(
+                    "in0", "v_th")
+
+        elif self.reset == "none":
+            self.architecture.instances["update_mux"].p_map.add(
+                    "in0", "(others => '0')")
+
+
+        self.architecture.instances["update_mux"].p_map.add("in1",
+                "v_shifted")
+
+        # Thay vì dùng exc_weight, ta dùng exc_plus_rec
+        if self.w_exc_bw < self.bitwidth:
+            # Cần mở rộng exc_plus_rec lên neuron_bit_width nếu chưa đủ
+            self.architecture.signal.add(
+                name        = "exc_plus_rec_ext",
+                signal_type = "signed(neuron_bit_width-1 downto 0)"
+            )
+            self.architecture.bodyCodeHeader.add(
+                "exc_plus_rec_ext(neuron_bit_width-1 downto exc_weights_bit_width)" +
+                " <= (others => exc_plus_rec(exc_weights_bit_width-1))",
+                line_end = ";\n"
+            )
+            self.architecture.bodyCodeHeader.add(
+                "exc_plus_rec_ext(exc_weights_bit_width-1 downto 0)" +
+                " <= exc_plus_rec",
+                line_end = ";\n"
+            )
+            self.architecture.instances["update_mux"].p_map.add(
+                    "in2", "exc_plus_rec_ext")
+        elif self.w_exc_bw == self.bitwidth:
+            self.architecture.instances["update_mux"].p_map.add(
+                    "in2", "exc_plus_rec")
+        else:
+            raise ValueError("Excitatory weight bit-width cannot "
+                    "be larger than the neuron's one")
+
+
+        # Inhibitory weight vẫn như cũ
+        if self.w_inh_bw < self.bitwidth:
+            self.architecture.signal.add(
+                name        = "in3_signal",
+                signal_type = "signed(neuron_bit_width-1 downto 0)"
+            )
+            self.architecture.bodyCodeHeader.add(
+                "in3_signal(neuron_bit_width-1 downto inh_weights_bit_width)" +
+                " <= (others => inh_weight(inh_weights_bit_width-1))",
+                line_end = ";\n"
+            )
+            self.architecture.bodyCodeHeader.add(
+                "in3_signal(inh_weights_bit_width-1 downto 0)" +
+                " <= inh_weight",
+                line_end = ";\n"
+            )
+            self.architecture.instances["update_mux"].p_map.add(
+                    "in3", "in3_signal")
+        elif self.w_inh_bw == self.bitwidth:
+            self.architecture.instances["update_mux"].p_map.add(
+                    "in3", "inh_weight")
+        else:
+            raise ValueError("Inhibitory weight bit-width cannot "
+                    "be larger than the neuron's one")
+
+
+        self.architecture.instances["update_mux"].p_map.add("mux_out",
+                "update")
+
+
+        # Adder/subtractor cho v + update
+        self.architecture.instances.add(self.add_sub, "update_add_sub")
+        self.architecture.instances["update_add_sub"].generic_map()
+        self.architecture.instances["update_add_sub"].g_map.add("N",
+                "neuron_bit_width")
+        self.architecture.instances["update_add_sub"].port_map()
+        self.architecture.instances["update_add_sub"].p_map.add("in0",
+                "v")
+        self.architecture.instances["update_add_sub"].p_map.add("in1",
+                "update")
+        self.architecture.instances["update_add_sub"].p_map.add("add_or_sub",
+                "add_or_sub")  # dùng add_or_sub từ control
+
+        if self.reset == "fixed":
+            self.architecture.instances["update_add_sub"].p_map.add(
+                    "add_sub_out", "update_value")
+        else:
+            self.architecture.instances["update_add_sub"].p_map.add(
+                    "add_sub_out", "v_value")
+
+
+
+        # Multiplexer 2 to 1 signed (chỉ cho reset fixed)
+        if self.reset == "fixed":
+            self.architecture.instances.add(self.mux2to1_signed, 
+                    "v_mux")
+            self.architecture.instances["v_mux"].generic_map()
+            self.architecture.instances["v_mux"].g_map.add(
+                    "bitwidth", "neuron_bit_width")
+            self.architecture.instances["v_mux"].port_map()
+            self.architecture.instances["v_mux"].p_map.add(
+                    "mux_sel", "v_update")
+            self.architecture.instances["v_mux"].p_map.add("in0",
+                    "v_reset")
+            self.architecture.instances["v_mux"].p_map.add("in1",
+                    "update_value")
+            self.architecture.instances["v_mux"].p_map.add(
+                    "mux_out", "v_value")
+
+
+        # Signed register with synchronous reset
+        self.architecture.instances.add(self.reg_signed_sync_rst,
+                "v_reg")
+        self.architecture.instances["v_reg"].generic_map()
+        self.architecture.instances["v_reg"].g_map.add("N",
+                "neuron_bit_width")
+        self.architecture.instances["v_reg"].port_map()
+        self.architecture.instances["v_reg"].p_map.add("en",
+                "v_en")
+        self.architecture.instances["v_reg"].p_map.add("rst_n",
+                "v_rst_n")
+        self.architecture.instances["v_reg"].p_map.add("reg_in",
+                "v_value")
+        self.architecture.instances["v_reg"].p_map.add("reg_out",
+                "v")
+
+        
+        # Signed comparator 
+        self.architecture.instances.add(self.cmp_gt,
+                "fire_cmp")
+        self.architecture.instances["fire_cmp"].generic_map()
+        self.architecture.instances["fire_cmp"].g_map.add("N",
+                "neuron_bit_width")
+        self.architecture.instances["fire_cmp"].port_map()
+        self.architecture.instances["fire_cmp"].p_map.add("in0",
+                "v")
+        self.architecture.instances["fire_cmp"].p_map.add("in1",
+                "v_th")
+        self.architecture.instances["fire_cmp"].p_map.add("cmp_out",
+                "exceed_v_th")
+
+        # Debug
+        if debug:
+            debug_component(self, debug_list)
+
+
+    def write_file_all(self, output_dir = "output", rm = False):
+        write_file_all(self, output_dir = output_dir, rm = rm)
 
 
 class LIFneuronDP_tb(Testbench):

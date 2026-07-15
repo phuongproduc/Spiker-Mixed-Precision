@@ -9,7 +9,7 @@ from tqdm import tqdm
 class Trainer:
 
 	def __init__(self, net, readout_type = "mem", optimizer = None,
-			loss_fn = None):
+			loss_fn = None, sparsity_weight = 0.0, target_firing_rate = 0.12):
 
 		self.supported_readouts = [
 			"spk",
@@ -20,7 +20,9 @@ class Trainer:
 			"mem_avg"
 		]
 
-		self.net			= net
+		self.net= net
+		self.sparsity_weight = sparsity_weight
+		self.target_firing_rate = target_firing_rate
 
 		if readout_type in self.supported_readouts:
 			self.readout_type	= readout_type
@@ -140,8 +142,15 @@ class Trainer:
 			# Compute the loss over all time steps at once
 			loss_val = self.loss_fn(out_rec, targets)
 
+			if self.sparsity_weight > 0 and self.net.spk_rec:
+				hidden_spk    = list(self.net.spk_rec.values())[0]
+				actual_rate   = hidden_spk.mean()
+				sparsity_loss = self.sparsity_weight * (actual_rate - self.target_firing_rate).pow(2)
+				loss_val      = loss_val + sparsity_loss
+
 			# Gradient calculation + weight update
 			loss_val.backward()
+
 			self.optimizer.step()
 
 			accuracy += self.compute_accuracy(labels)
