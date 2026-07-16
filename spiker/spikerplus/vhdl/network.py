@@ -192,8 +192,9 @@ class Network(VHDLblock, dict):
 				"inh_spikes", current_layer + "_feedback")
         
         # ================ THÊM DÒNG NÀY CHO RECURRENT ================
-        self.architecture.instances[current_layer].p_map.add(
-            "rec_spikes", current_layer + "_feedback")
+        if layer.n_rec_inputs > 0:
+            self.architecture.instances[current_layer].p_map.add(
+                "rec_spikes", current_layer + "_feedback")
         # ==============================================================
 
         if self.layer_index == 0:

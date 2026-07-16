@@ -11,7 +11,7 @@ from .testbench import Testbench
 from .spiker_pkg import SpikerPackage
 from .vhdl import track_signals, debug_component, sub_components, write_file_all
 from .utils import ceil_pow2, random_binary, int_to_hex, int_to_bin, \
-	fixed_point_array
+    fixed_point_array
 
 from .vhdltools.vhdl_block import VHDLblock
 from .vhdltools.if_statement import If
@@ -19,268 +19,204 @@ from .vhdltools.if_statement import If
 
 class Layer(VHDLblock):
 
-	def __init__(self, label = "", w_exc = np.array([[0.2, 0.3]]),
-		     w_inh = np.array([[-0.1, -0.2]]),
-		     w_rec = None,  # thêm tham số w_rec
-		     v_th = np.array([8]),
-		     v_reset = np.array([2]), bitwidth = 16, fp_decimals = 0,
-		     w_inh_bw = 5, w_exc_bw = 5, shift = 10, reset = "fixed",
-		     functional = False, debug = False, debug_list = []):
+    def __init__(self, label = "", w_exc = np.array([[0.2, 0.3]]),
+             w_inh = np.array([[-0.1, -0.2]]),
+             w_rec = None,
+             v_th = np.array([8]),
+             v_reset = np.array([2]), bitwidth = 16, fp_decimals = 0,
+             w_inh_bw = 5, w_exc_bw = 5, shift = 10, reset = "fixed",
+             functional = False, debug = False, debug_list = []):
 
-		if reset == "none" and functional is True:
-			debug = True
-			debug_list.append("neuron_dp_none_v")
+        if reset == "none" and functional is True:
+            debug = True
+            debug_list.append("neuron_dp_none_v")
 
-		self.n_neurons		= w_exc.shape[0]
-		self.n_exc_inputs 	= w_exc.shape[1]
-		self.n_inh_inputs 	= w_inh.shape[1] if w_inh is not None else 0
-		self.n_rec_inputs 	= w_rec.shape[1] if w_rec is not None else 0
+        self.n_neurons      = w_exc.shape[0]
+        self.n_exc_inputs   = w_exc.shape[1]
+        self.n_inh_inputs   = w_inh.shape[1] if w_inh is not None else 0
+        self.n_rec_inputs   = w_rec.shape[1] if w_rec is not None else 0
 
-		self.name = "layer_" + str(self.n_neurons) + "_neurons_" + \
-			str(self.n_exc_inputs) + "_inputs"
+        self.name = "layer_" + str(self.n_neurons) + "_neurons_" + \
+            str(self.n_exc_inputs) + "_inputs"
 
-		self.exc_cnt_bitwidth = int(log2(ceil_pow2(self.n_exc_inputs))) if self.n_exc_inputs > 0 else 0
-		self.inh_cnt_bitwidth = int(log2(ceil_pow2(self.n_inh_inputs))) if self.n_inh_inputs > 0 else 0
-		self.rec_cnt_bitwidth = int(log2(ceil_pow2(self.n_rec_inputs))) if self.n_rec_inputs > 0 else 0
+        self.exc_cnt_bitwidth = int(log2(ceil_pow2(self.n_exc_inputs))) if self.n_exc_inputs > 0 else 0
+        self.inh_cnt_bitwidth = int(log2(ceil_pow2(self.n_inh_inputs))) if self.n_inh_inputs > 0 else 0
+        self.rec_cnt_bitwidth = int(log2(ceil_pow2(self.n_rec_inputs))) if self.n_rec_inputs > 0 else 0
 
-		self.bitwidth 		= bitwidth
-		self.fp_decimals	= fp_decimals
-		self.w_exc_bw		= w_exc_bw
-		self.w_inh_bw		= w_inh_bw
-		self.shift		= shift
+        self.bitwidth       = bitwidth
+        self.fp_decimals    = fp_decimals
+        self.w_exc_bw       = w_exc_bw
+        self.w_inh_bw       = w_inh_bw
+        self.shift          = shift
 
-		self.w_exc		= w_exc
-		self.w_inh		= w_inh
-		self.w_rec		= w_rec
-		self.v_th		= fixed_point_array(v_th, bitwidth, fp_decimals)
+        self.w_exc      = w_exc
+        self.w_inh      = w_inh
+        self.w_rec      = w_rec
+        self.v_th       = fixed_point_array(v_th, bitwidth, fp_decimals)
 
-		self.functional		= functional
+        self.functional     = functional
 
-		self.spiker_pkg = SpikerPackage()
+        self.spiker_pkg = SpikerPackage()
 
-		self.multi_input = MultiInput(
-			n_exc_inputs 	= self.n_exc_inputs,
-			n_inh_inputs 	= self.n_inh_inputs,
-			n_rec_inputs 	= self.n_rec_inputs,
-			debug 		= debug,
-			debug_list 	= debug_list
-		)
+        self.multi_input = MultiInput(
+            n_exc_inputs    = self.n_exc_inputs,
+            n_inh_inputs    = self.n_inh_inputs,
+            n_rec_inputs    = self.n_rec_inputs,
+            debug           = debug,
+            debug_list      = debug_list
+        )
 
-		self.lif_neuron = LIFneuron(
-			bitwidth	= bitwidth,
-			w_inh_bw	= w_inh_bw,
-			w_exc_bw	= w_exc_bw,
-			shift 		= shift,
-			reset		= reset,
-			debug 		= debug,
-			debug_list 	= debug_list
-		)
+        self.lif_neuron = LIFneuron(
+            bitwidth    = bitwidth,
+            w_inh_bw    = w_inh_bw,
+            w_exc_bw    = w_exc_bw,
+            shift       = shift,
+            reset       = reset,
+            debug       = debug,
+            debug_list  = debug_list
+        )
 
-		self.exc_mem = Rom(
-			init_array 	= w_exc,
-			bitwidth 	= w_exc_bw,
-			fp_decimals	= fp_decimals,
-			name_term 	= "_exc" + label,
-			functional	= self.functional
-		) 
+        self.exc_mem = Rom(
+            init_array  = w_exc,
+            bitwidth    = w_exc_bw,
+            fp_decimals = fp_decimals,
+            name_term   = "_exc" + label,
+            functional  = self.functional
+        ) 
 
-		self.inh_mem = Rom(
-			init_array 	= w_inh if w_inh is not None else np.zeros((self.n_neurons, 0)),
-			bitwidth 	= w_inh_bw,
-			fp_decimals	= fp_decimals,
-			name_term 	= "_inh" + label,
-			functional	= self.functional
-		) 
+        self.inh_mem = Rom(
+            init_array  = w_inh if w_inh is not None else np.zeros((self.n_neurons, 0)),
+            bitwidth    = w_inh_bw,
+            fp_decimals = fp_decimals,
+            name_term   = "_inh" + label,
+            functional  = self.functional
+        ) 
 
-		# Thêm ROM cho recurrent
-		if w_rec is not None:
-			self.rec_mem = Rom(
-				init_array 	= w_rec,
-				bitwidth 	= w_exc_bw,  # dùng cùng bitwidth với exc
-				fp_decimals	= fp_decimals,
-				name_term 	= "_rec" + label,
-				functional	= self.functional
-			)
-		else:
-			self.rec_mem = None
+        if w_rec is not None:
+            self.rec_mem = Rom(
+                init_array  = w_rec,
+                bitwidth    = w_exc_bw,
+                fp_decimals = fp_decimals,
+                name_term   = "_rec" + label,
+                functional  = self.functional
+            )
+        else:
+            self.rec_mem = None
 
-		self.addr_converter_exc = AddrConverter(bitwidth=self.exc_cnt_bitwidth)
-		self.addr_converter_inh = AddrConverter(bitwidth=self.inh_cnt_bitwidth)
-		self.addr_converter_rec = AddrConverter(bitwidth=self.rec_cnt_bitwidth)
+        self.addr_converter_exc = AddrConverter(bitwidth=self.exc_cnt_bitwidth)
+        self.addr_converter_inh = AddrConverter(bitwidth=self.inh_cnt_bitwidth)
+        self.addr_converter_rec = AddrConverter(bitwidth=self.rec_cnt_bitwidth)
 
-		self.barrier = Barrier(bitwidth=self.n_neurons)
+        self.barrier = Barrier(bitwidth=self.n_neurons)
 
-		if self.lif_neuron.reset == "fixed":
-			self.v_reset = fixed_point_array(v_reset, bitwidth, fp_decimals)
+        if self.lif_neuron.reset == "fixed":
+            self.v_reset = fixed_point_array(v_reset, bitwidth, fp_decimals)
 
-		# Tổng hợp components
-		self.components = [self.multi_input, self.lif_neuron, self.exc_mem, self.inh_mem,
-		                   self.addr_converter_exc, self.addr_converter_inh,
-		                   self.barrier]
-		if self.rec_mem is not None:
-			self.components.append(self.rec_mem)
-			self.components.append(self.addr_converter_rec)
+        self.components = [self.multi_input, self.lif_neuron, self.exc_mem, self.inh_mem,
+                           self.addr_converter_exc, self.addr_converter_inh,
+                           self.barrier]
+        if self.rec_mem is not None:
+            self.components.append(self.rec_mem)
+            self.components.append(self.addr_converter_rec)
 
-		super().__init__(entity_name = self.name)
-		self.vhdl(debug = debug, debug_list = debug_list)
+        super().__init__(entity_name = self.name)
+        self.vhdl(debug = debug, debug_list = debug_list)
 
 
-	def vhdl(self, debug = False, debug_list = []):
+    def vhdl(self, debug = False, debug_list = []):
 
-		# Libraries and packages
-		self.library.add("ieee")
-		self.library["ieee"].package.add("std_logic_1164")
-		self.library["ieee"].package.add("numeric_std")
+        # Libraries and packages
+        self.library.add("ieee")
+        self.library["ieee"].package.add("std_logic_1164")
+        self.library["ieee"].package.add("numeric_std")
 
-		self.library.add("work")
-		self.library["work"].package.add("spiker_pkg")
+        self.library.add("work")
+        self.library["work"].package.add("spiker_pkg")
 
-		# Generics
-		self.entity.generic.add(name="n_exc_inputs", gen_type="integer", value=str(self.n_exc_inputs))
-		self.entity.generic.add(name="n_inh_inputs", gen_type="integer", value=str(self.n_inh_inputs))
-		self.entity.generic.add(name="n_rec_inputs", gen_type="integer", value=str(self.n_rec_inputs))
-		self.entity.generic.add(name="exc_cnt_bitwidth", gen_type="integer", value=str(self.exc_cnt_bitwidth))
-		self.entity.generic.add(name="inh_cnt_bitwidth", gen_type="integer", value=str(self.inh_cnt_bitwidth))
-		self.entity.generic.add(name="rec_cnt_bitwidth", gen_type="integer", value=str(self.rec_cnt_bitwidth))
-		self.entity.generic.add(name="neuron_bit_width", gen_type="integer", value=str(self.bitwidth))
+        # Generics
+        self.entity.generic.add(name="n_exc_inputs", gen_type="integer", value=str(self.n_exc_inputs))
+        self.entity.generic.add(name="n_inh_inputs", gen_type="integer", value=str(self.n_inh_inputs))
+        self.entity.generic.add(name="n_rec_inputs", gen_type="integer", value=str(self.n_rec_inputs))
+        self.entity.generic.add(name="exc_cnt_bitwidth", gen_type="integer", value=str(self.exc_cnt_bitwidth))
+        self.entity.generic.add(name="inh_cnt_bitwidth", gen_type="integer", value=str(self.inh_cnt_bitwidth))
+        self.entity.generic.add(name="rec_cnt_bitwidth", gen_type="integer", value=str(self.rec_cnt_bitwidth))
+        self.entity.generic.add(name="neuron_bit_width", gen_type="integer", value=str(self.bitwidth))
 
-		if self.w_inh_bw < self.bitwidth:
-			self.entity.generic.add(name="inh_weights_bit_width", gen_type="integer", value=str(self.w_inh_bw))
-		if self.w_exc_bw < self.bitwidth:
-			self.entity.generic.add(name="exc_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
-		self.entity.generic.add(name="shift", gen_type="integer", value=str(self.shift))
+        if self.w_inh_bw < self.bitwidth:
+            self.entity.generic.add(name="inh_weights_bit_width", gen_type="integer", value=str(self.w_inh_bw))
+        if self.w_exc_bw < self.bitwidth:
+            self.entity.generic.add(name="exc_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
+        self.entity.generic.add(name="shift", gen_type="integer", value=str(self.shift))
 
-		# Ports
-		self.entity.port.add(name="clk", direction="in", port_type="std_logic")
-		self.entity.port.add(name="rst_n", direction="in", port_type="std_logic")
-		self.entity.port.add(name="start", direction="in", port_type="std_logic")
-		self.entity.port.add(name="restart", direction="in", port_type="std_logic")
+        # Ports
+        self.entity.port.add(name="clk", direction="in", port_type="std_logic")
+        self.entity.port.add(name="rst_n", direction="in", port_type="std_logic")
+        self.entity.port.add(name="start", direction="in", port_type="std_logic")
+        self.entity.port.add(name="restart", direction="in", port_type="std_logic")
 
-		# Input spikes (3 kênh)
-		self.entity.port.add(name="exc_spikes", direction="in",
-		                     port_type="std_logic_vector(n_exc_inputs-1 downto 0)")
-		self.entity.port.add(name="inh_spikes", direction="in",
-		                     port_type="std_logic_vector(n_inh_inputs-1 downto 0)")
-		self.entity.port.add(name="rec_spikes", direction="in",
-		                     port_type="std_logic_vector(n_rec_inputs-1 downto 0)")
+        # Input spikes (exc, inh, rec)
+        self.entity.port.add(name="exc_spikes", direction="in",
+                             port_type="std_logic_vector(n_exc_inputs-1 downto 0)")
+        if self.n_inh_inputs > 0:
+            self.entity.port.add(
+                name="inh_spikes",
+                direction="in",
+                port_type="std_logic_vector(n_inh_inputs-1 downto 0)")
+        if self.n_rec_inputs > 0:
+            self.entity.port.add(
+                name="rec_spikes",
+                direction="in",
+                port_type="std_logic_vector(n_rec_inputs-1 downto 0)")
 
-		# Output
-		self.entity.port.add(name="ready", direction="out", port_type="std_logic")
-		self.entity.port.add(name="out_spikes", direction="out",
-		                     port_type="std_logic_vector(" + str(self.n_neurons-1) + " downto 0)")
+        # Output
+        self.entity.port.add(name="ready", direction="out", port_type="std_logic")
+        self.entity.port.add(name="out_spikes", direction="out",
+                             port_type="std_logic_vector(" + str(self.n_neurons-1) + " downto 0)")
 
-		# Tính hex_width cho constants
-		hex_width = int(log2(ceil_pow2(self.n_neurons)) // 4)
-		if hex_width == 0:
-			hex_width = 1
+        # Constants
+        hex_width = int(log2(ceil_pow2(self.n_neurons)) // 4)
+        if hex_width == 0:
+            hex_width = 1
 
-		# Constants for thresholds and resets
-		for i in range(self.n_neurons):
-			self.architecture.constant.add(
-				name="v_th_" + int_to_hex(i, hex_width),
-				const_type="signed(neuron_bit_width-1 downto 0)",
-				value="\"" + int_to_bin(self.v_th[i], self.bitwidth) + "\""
-			)
-			if self.lif_neuron.reset == "fixed":
-				self.architecture.constant.add(
-					name="v_reset_" + int_to_hex(i, hex_width),
-					const_type="signed(neuron_bit_width-1 downto 0)",
-					value="\"" + int_to_bin(self.v_reset[i], self.bitwidth) + "\""
-				)
+        for i in range(self.n_neurons):
+            self.architecture.constant.add(
+                name="v_th_" + int_to_hex(i, hex_width),
+                const_type="signed(neuron_bit_width-1 downto 0)",
+                value="\"" + int_to_bin(self.v_th[i], self.bitwidth) + "\""
+            )
+            if self.lif_neuron.reset == "fixed":
+                self.architecture.constant.add(
+                    name="v_reset_" + int_to_hex(i, hex_width),
+                    const_type="signed(neuron_bit_width-1 downto 0)",
+                    value="\"" + int_to_bin(self.v_reset[i], self.bitwidth) + "\""
+                )
 
-		# Signals
-		signals = [
-			("start_neurons", "std_logic"),
-			("neurons_restart", "std_logic"),
-			("neurons_ready", "std_logic"),
-			("exc", "std_logic"),
-			("inh", "std_logic"),
-			("rec", "std_logic"),
-			("exc_spike", "std_logic"),
-			("inh_spike", "std_logic"),
-			("rec_spike", "std_logic"),
-			("exc_cnt", "std_logic_vector(exc_cnt_bitwidth-1 downto 0)"),
-			("inh_cnt", "std_logic_vector(inh_cnt_bitwidth-1 downto 0)"),
-			("rec_cnt", "std_logic_vector(rec_cnt_bitwidth-1 downto 0)"),
-			("exc_addr", "std_logic_vector(exc_cnt_bitwidth-1 downto 0)"),
-			("inh_addr", "std_logic_vector(inh_cnt_bitwidth-1 downto 0)"),
-			("rec_addr", "std_logic_vector(rec_cnt_bitwidth-1 downto 0)"),
-			("neuron_restart", "std_logic"),
-			("barrier_ready", "std_logic"),
-			("out_spikes_inst", "std_logic_vector(" + str(self.n_neurons-1) + " downto 0)"),
-			("out_sample", "std_logic")
-		]
-		for name, typ in signals:
-			self.architecture.signal.add(name=name, signal_type=typ)
+        # Signals
+        signals = [
+            ("start_neurons", "std_logic"),
+            ("neurons_restart", "std_logic"),
+            ("neurons_ready", "std_logic"),
+            ("exc", "std_logic"),
+            ("inh", "std_logic"),
+            ("rec", "std_logic"),
+            ("exc_spike", "std_logic"),
+            ("inh_spike", "std_logic"),
+            ("rec_spike", "std_logic"),
+            ("exc_cnt", "std_logic_vector(exc_cnt_bitwidth-1 downto 0)"),
+            ("inh_cnt", "std_logic_vector(inh_cnt_bitwidth-1 downto 0)"),
+            ("rec_cnt", "std_logic_vector(rec_cnt_bitwidth-1 downto 0)"),
+            ("exc_addr", "std_logic_vector(exc_cnt_bitwidth-1 downto 0)"),
+            ("inh_addr", "std_logic_vector(inh_cnt_bitwidth-1 downto 0)"),
+            ("rec_addr", "std_logic_vector(rec_cnt_bitwidth-1 downto 0)"),
+            ("neuron_restart", "std_logic"),
+            ("barrier_ready", "std_logic"),
+            ("out_spikes_inst", "std_logic_vector(" + str(self.n_neurons-1) + " downto 0)"),
+            ("out_sample", "std_logic")
+        ]
+        for name, typ in signals:
+            self.architecture.signal.add(name=name, signal_type=typ)
 
-		# Signals for weights per neuron
-		for i in range(self.n_neurons):
-			hex_index = int_to_hex(i, hex_width)
-			self.architecture.signal.add(name="neuron_ready_" + hex_index, signal_type="std_logic")
-
-			# exc weight
-			if self.w_exc_bw < self.bitwidth:
-				self.architecture.signal.add(
-					name="exc_weight_" + hex_index,
-					signal_type="std_logic_vector(exc_weights_bit_width-1 downto 0)"
-				)
-			else:
-				self.architecture.signal.add(
-					name="exc_weight_" + hex_index,
-					signal_type="std_logic_vector(neuron_bit_width-1 downto 0)"
-				)
-
-			# inh weight
-			if self.n_inh_inputs > 0:
-				if self.w_inh_bw < self.bitwidth:
-					self.architecture.signal.add(
-						name="inh_weight_" + hex_index,
-						signal_type="std_logic_vector(inh_weights_bit_width-1 downto 0)"
-					)
-				else:
-					self.architecture.signal.add(
-						name="inh_weight_" + hex_index,
-						signal_type="std_logic_vector(neuron_bit_width-1 downto 0)"
-					)
-
-			# rec weight (nếu có rec)
-			if self.n_rec_inputs > 0:
-				if self.w_exc_bw < self.bitwidth:
-					self.architecture.signal.add(
-						name="rec_weight_" + hex_index,
-						signal_type="std_logic_vector(exc_weights_bit_width-1 downto 0)"
-					)
-				else:
-					self.architecture.signal.add(
-						name="rec_weight_" + hex_index,
-						signal_type="std_logic_vector(neuron_bit_width-1 downto 0)"
-					)
-
-		# Components
-		self.architecture.component.add(self.multi_input)
-		self.architecture.component.add(self.lif_neuron)
-		self.architecture.component.add(self.exc_mem)
-		self.architecture.component.add(self.inh_mem)
-		if self.rec_mem is not None:
-			self.architecture.component.add(self.rec_mem)
-		self.architecture.component.add(self.addr_converter_exc)
-		self.architecture.component.add(self.addr_converter_inh)
-		if self.rec_mem is not None:
-			self.architecture.component.add(self.addr_converter_rec)
-		self.architecture.component.add(self.barrier)
-
-		# neurons_ready
-		neurons_ready = "neurons_ready <= "
-		for i in range(self.n_neurons):
-			neurons_ready += "neuron_ready_" + int_to_hex(i, hex_width) + " and "
-		neurons_ready += "barrier_ready;"
-		self.architecture.bodyCodeHeader.add(neurons_ready)
-
-		# Multi-input instance
-		self.architecture.instances.add(self.multi_input, "multi_input_control")
-		self.architecture.instances["multi_input_control"].generic_map()
-		self.architecture.instances["multi_input_control"].port_map()
-
+        # Signals for weights per neuron
 		# LIF neuron instances
 		for i in range(self.n_neurons):
 			hex_index = int_to_hex(i, hex_width)
@@ -313,89 +249,160 @@ class Layer(VHDLblock):
 			self.architecture.instances[neuron_name].p_map.add("restart", "neuron_restart")
 			self.architecture.instances[neuron_name].p_map.add("neuron_ready", neuron_ready_name)
 			self.architecture.instances[neuron_name].p_map.add("out_spike", "out_spikes_inst(" + str(i) + ")")
+			# Thêm rec và rec_spike
+			self.architecture.instances[neuron_name].p_map.add("rec", "rec")         # thêm
+			self.architecture.instances[neuron_name].p_map.add("rec_spike", "rec_spike")  # thêm
 
-		# Excitatory memory
-		self.architecture.instances.add(self.exc_mem, "exc_mem")
-		self.architecture.instances["exc_mem"].generic_map()
-		self.architecture.instances["exc_mem"].port_map()
-		self.architecture.instances["exc_mem"].p_map.add("addra", "exc_addr")
-		self.architecture.instances["exc_mem"].p_map.add("clka", "clk")
-		for i in range(self.n_neurons):
-			hex_index = int_to_hex(i, hex_width)
-			exc_weight_name = "exc_weight_" + hex_index
-			dout_name = "dout_" + hex_index
-			self.architecture.instances["exc_mem"].p_map.add(dout_name, exc_weight_name)
+        # Components
+        self.architecture.component.add(self.multi_input)
+        self.architecture.component.add(self.lif_neuron)
+        self.architecture.component.add(self.exc_mem)
+        self.architecture.component.add(self.inh_mem)
+        if self.rec_mem is not None:
+            self.architecture.component.add(self.rec_mem)
+        self.architecture.component.add(self.addr_converter_exc)
+        self.architecture.component.add(self.addr_converter_inh)
+        if self.rec_mem is not None:
+            self.architecture.component.add(self.addr_converter_rec)
+        self.architecture.component.add(self.barrier)
 
-		# Excitatory address converter
-		self.architecture.instances.add(self.addr_converter_exc, "exc_addr_conv")
-		self.architecture.instances["exc_addr_conv"].generic_map()
-		self.architecture.instances["exc_addr_conv"].g_map.add("N", "exc_cnt_bitwidth")
-		self.architecture.instances["exc_addr_conv"].port_map()
-		self.architecture.instances["exc_addr_conv"].p_map.add("addr_in", "exc_cnt")
-		self.architecture.instances["exc_addr_conv"].p_map.add("addr_out", "exc_addr")
+        # neurons_ready
+        neurons_ready = "neurons_ready <= "
+        for i in range(self.n_neurons):
+            neurons_ready += "neuron_ready_" + int_to_hex(i, hex_width) + " and "
+        neurons_ready += "barrier_ready;"
+        self.architecture.bodyCodeHeader.add(neurons_ready)
 
-		# Inhibitory memory
-		if self.n_inh_inputs > 0:
-			self.architecture.instances.add(self.inh_mem, "inh_mem")
-			self.architecture.instances["inh_mem"].generic_map()
-			self.architecture.instances["inh_mem"].port_map()
-			self.architecture.instances["inh_mem"].p_map.add("addra", "inh_addr")
-			self.architecture.instances["inh_mem"].p_map.add("clka", "clk")
-			for i in range(self.n_neurons):
-				hex_index = int_to_hex(i, hex_width)
-				inh_weight_name = "inh_weight_" + hex_index
-				dout_name = "dout_" + hex_index
-				self.architecture.instances["inh_mem"].p_map.add(dout_name, inh_weight_name)
+        # Multi-input instance
+        self.architecture.instances.add(self.multi_input, "multi_input_control")
+        self.architecture.instances["multi_input_control"].generic_map()
+        self.architecture.instances["multi_input_control"].port_map()
+        self.architecture.instances["multi_input_control"].p_map.add(
+            "exc_spikes", "exc_spikes")
+        if self.n_inh_inputs > 0:
+            self.architecture.instances["multi_input_control"].p_map.add(
+                "inh_spikes", "inh_spikes")
+        if self.n_rec_inputs > 0:
+            self.architecture.instances["multi_input_control"].p_map.add(
+                "rec_spikes", "rec_spikes")
+                
+        # LIF neuron instances
+        for i in range(self.n_neurons):
+            hex_index = int_to_hex(i, hex_width)
+            neuron_name = "neuron_" + hex_index
+            exc_weight_name = "exc_weight_" + hex_index
+            inh_weight_name = "inh_weight_" + hex_index if self.n_inh_inputs > 0 else None
+            rec_weight_name = "rec_weight_" + hex_index if self.n_rec_inputs > 0 else None
+            v_th_name = "v_th_" + hex_index
+            neuron_ready_name = "neuron_ready_" + hex_index
 
-			# Inhibitory address converter
-			self.architecture.instances.add(self.addr_converter_inh, "inh_addr_conv")
-			self.architecture.instances["inh_addr_conv"].generic_map()
-			self.architecture.instances["inh_addr_conv"].g_map.add("N", "inh_cnt_bitwidth")
-			self.architecture.instances["inh_addr_conv"].port_map()
-			self.architecture.instances["inh_addr_conv"].p_map.add("addr_in", "inh_cnt")
-			self.architecture.instances["inh_addr_conv"].p_map.add("addr_out", "inh_addr")
+            self.architecture.instances.add(self.lif_neuron, neuron_name)
+            self.architecture.instances[neuron_name].generic_map()
+            self.architecture.instances[neuron_name].port_map()
+            self.architecture.instances[neuron_name].p_map.add("exc_weight", "signed(" + exc_weight_name + ")")
+            if inh_weight_name is not None:
+                self.architecture.instances[neuron_name].p_map.add("inh_weight", "signed(" + inh_weight_name + ")")
+            else:
+                self.architecture.instances[neuron_name].p_map.add("inh_weight", "to_signed(0, neuron_bit_width)")
+            if rec_weight_name is not None:
+                self.architecture.instances[neuron_name].p_map.add("rec_weight", "signed(" + rec_weight_name + ")")
+            else:
+                self.architecture.instances[neuron_name].p_map.add("rec_weight", "to_signed(0, neuron_bit_width)")
+            self.architecture.instances[neuron_name].p_map.add("v_th", v_th_name)
+            if self.lif_neuron.reset == "fixed":
+                self.architecture.instances[neuron_name].p_map.add("v_reset", "v_reset_" + hex_index)
+            elif self.lif_neuron.reset == "none" and self.functional is True:
+                self.architecture.instances[neuron_name].p_map.add("neuron_dp_none_v",
+                    "neuron_dp_none_v(" + str(self.bitwidth*(i+1)-1) + " downto " + str(self.bitwidth*i) + ")"
+                )
+            self.architecture.instances[neuron_name].p_map.add("restart", "neuron_restart")
+            self.architecture.instances[neuron_name].p_map.add("neuron_ready", neuron_ready_name)
+            self.architecture.instances[neuron_name].p_map.add("out_spike", "out_spikes_inst(" + str(i) + ")")
+            # ---- Kết nối rec và rec_spike ----
+            self.architecture.instances[neuron_name].p_map.add("rec", "rec")
+            self.architecture.instances[neuron_name].p_map.add("rec_spike", "rec_spike")
+            # ---------------------------------
 
-		# Recurrent memory
-		if self.rec_mem is not None:
-			self.architecture.instances.add(self.rec_mem, "rec_mem")
-			self.architecture.instances["rec_mem"].generic_map()
-			self.architecture.instances["rec_mem"].port_map()
-			self.architecture.instances["rec_mem"].p_map.add("addra", "rec_addr")
-			self.architecture.instances["rec_mem"].p_map.add("clka", "clk")
-			for i in range(self.n_neurons):
-				hex_index = int_to_hex(i, hex_width)
-				rec_weight_name = "rec_weight_" + hex_index
-				dout_name = "dout_" + hex_index
-				self.architecture.instances["rec_mem"].p_map.add(dout_name, rec_weight_name)
+        # Excitatory memory
+        self.architecture.instances.add(self.exc_mem, "exc_mem")
+        self.architecture.instances["exc_mem"].generic_map()
+        self.architecture.instances["exc_mem"].port_map()
+        self.architecture.instances["exc_mem"].p_map.add("addra", "exc_addr")
+        self.architecture.instances["exc_mem"].p_map.add("clka", "clk")
+        for i in range(self.n_neurons):
+            hex_index = int_to_hex(i, hex_width)
+            exc_weight_name = "exc_weight_" + hex_index
+            dout_name = "dout_" + hex_index
+            self.architecture.instances["exc_mem"].p_map.add(dout_name, exc_weight_name)
 
-			# Recurrent address converter
-			self.architecture.instances.add(self.addr_converter_rec, "rec_addr_conv")
-			self.architecture.instances["rec_addr_conv"].generic_map()
-			self.architecture.instances["rec_addr_conv"].g_map.add("N", "rec_cnt_bitwidth")
-			self.architecture.instances["rec_addr_conv"].port_map()
-			self.architecture.instances["rec_addr_conv"].p_map.add("addr_in", "rec_cnt")
-			self.architecture.instances["rec_addr_conv"].p_map.add("addr_out", "rec_addr")
+        # Excitatory address converter
+        self.architecture.instances.add(self.addr_converter_exc, "exc_addr_conv")
+        self.architecture.instances["exc_addr_conv"].generic_map()
+        self.architecture.instances["exc_addr_conv"].g_map.add("N", "exc_cnt_bitwidth")
+        self.architecture.instances["exc_addr_conv"].port_map()
+        self.architecture.instances["exc_addr_conv"].p_map.add("addr_in", "exc_cnt")
+        self.architecture.instances["exc_addr_conv"].p_map.add("addr_out", "exc_addr")
 
-		# Barrier
-		self.architecture.instances.add(self.barrier, "spikes_barrier")
-		self.architecture.instances["spikes_barrier"].generic_map()
-		self.architecture.instances["spikes_barrier"].g_map.add("N", str(self.n_neurons))
-		self.architecture.instances["spikes_barrier"].port_map()
-		self.architecture.instances["spikes_barrier"].p_map.add("reg_in", "out_spikes_inst")
-		self.architecture.instances["spikes_barrier"].p_map.add("reg_out", "out_spikes")
-		self.architecture.instances["spikes_barrier"].p_map.add("ready", "barrier_ready")
+        # Inhibitory memory
+        if self.n_inh_inputs > 0:
+            self.architecture.instances.add(self.inh_mem, "inh_mem")
+            self.architecture.instances["inh_mem"].generic_map()
+            self.architecture.instances["inh_mem"].port_map()
+            self.architecture.instances["inh_mem"].p_map.add("addra", "inh_addr")
+            self.architecture.instances["inh_mem"].p_map.add("clka", "clk")
+            for i in range(self.n_neurons):
+                hex_index = int_to_hex(i, hex_width)
+                inh_weight_name = "inh_weight_" + hex_index
+                dout_name = "dout_" + hex_index
+                self.architecture.instances["inh_mem"].p_map.add(dout_name, inh_weight_name)
 
-		# Debug
-		if debug:
-			debug_component(self, debug_list)
+            self.architecture.instances.add(self.addr_converter_inh, "inh_addr_conv")
+            self.architecture.instances["inh_addr_conv"].generic_map()
+            self.architecture.instances["inh_addr_conv"].g_map.add("N", "inh_cnt_bitwidth")
+            self.architecture.instances["inh_addr_conv"].port_map()
+            self.architecture.instances["inh_addr_conv"].p_map.add("addr_in", "inh_cnt")
+            self.architecture.instances["inh_addr_conv"].p_map.add("addr_out", "inh_addr")
 
-		# Additional port for reset none
-		if self.lif_neuron.reset == "none" and self.functional is True:
-			self.entity.port.add(
-				name="neuron_dp_none_v",
-				direction="out",
-				port_type="signed(" + str(self.bitwidth*self.n_neurons - 1) + " downto 0)"
-			)
+        # Recurrent memory
+        if self.rec_mem is not None:
+            self.architecture.instances.add(self.rec_mem, "rec_mem")
+            self.architecture.instances["rec_mem"].generic_map()
+            self.architecture.instances["rec_mem"].port_map()
+            self.architecture.instances["rec_mem"].p_map.add("addra", "rec_addr")
+            self.architecture.instances["rec_mem"].p_map.add("clka", "clk")
+            for i in range(self.n_neurons):
+                hex_index = int_to_hex(i, hex_width)
+                rec_weight_name = "rec_weight_" + hex_index
+                dout_name = "dout_" + hex_index
+                self.architecture.instances["rec_mem"].p_map.add(dout_name, rec_weight_name)
 
-	def write_file_all(self, output_dir="output", rm=False):
-		write_file_all(self, output_dir=output_dir, rm=rm)
+            self.architecture.instances.add(self.addr_converter_rec, "rec_addr_conv")
+            self.architecture.instances["rec_addr_conv"].generic_map()
+            self.architecture.instances["rec_addr_conv"].g_map.add("N", "rec_cnt_bitwidth")
+            self.architecture.instances["rec_addr_conv"].port_map()
+            self.architecture.instances["rec_addr_conv"].p_map.add("addr_in", "rec_cnt")
+            self.architecture.instances["rec_addr_conv"].p_map.add("addr_out", "rec_addr")
+
+        # Barrier
+        self.architecture.instances.add(self.barrier, "spikes_barrier")
+        self.architecture.instances["spikes_barrier"].generic_map()
+        self.architecture.instances["spikes_barrier"].g_map.add("N", str(self.n_neurons))
+        self.architecture.instances["spikes_barrier"].port_map()
+        self.architecture.instances["spikes_barrier"].p_map.add("reg_in", "out_spikes_inst")
+        self.architecture.instances["spikes_barrier"].p_map.add("reg_out", "out_spikes")
+        self.architecture.instances["spikes_barrier"].p_map.add("ready", "barrier_ready")
+
+        # Debug
+        if debug:
+            debug_component(self, debug_list)
+
+        # Additional port for reset none
+        if self.lif_neuron.reset == "none" and self.functional is True:
+            self.entity.port.add(
+                name="neuron_dp_none_v",
+                direction="out",
+                port_type="signed(" + str(self.bitwidth*self.n_neurons - 1) + " downto 0)"
+            )
+
+    def write_file_all(self, output_dir="output", rm=False):
+        write_file_all(self, output_dir=output_dir, rm=rm)

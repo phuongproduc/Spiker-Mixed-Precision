@@ -107,14 +107,16 @@ class MultiInput(VHDLblock):
             name="exc_spikes",
             direction="in",
             port_type="std_logic_vector(n_exc_inputs-1 downto 0)")
-        self.entity.port.add(
-            name="inh_spikes",
-            direction="in",
-            port_type="std_logic_vector(n_inh_inputs-1 downto 0)")
-        self.entity.port.add(
-            name="rec_spikes",
-            direction="in",
-            port_type="std_logic_vector(n_rec_inputs-1 downto 0)")
+        if self.n_inh_inputs > 0:
+            self.entity.port.add(
+                name="inh_spikes",
+                direction="in",
+                port_type="std_logic_vector(n_inh_inputs-1 downto 0)")
+        if self.n_rec_inputs > 0:
+            self.entity.port.add(
+                name="rec_spikes",
+                direction="in",
+                port_type="std_logic_vector(n_rec_inputs-1 downto 0)")
 
         self.entity.port.add(
             name="neurons_ready",
@@ -126,14 +128,18 @@ class MultiInput(VHDLblock):
             name="exc_cnt",
             direction="out",
             port_type="std_logic_vector(exc_cnt_bitwidth-1 downto 0)")
-        self.entity.port.add(
-            name="inh_cnt",
-            direction="out",
-            port_type="std_logic_vector(inh_cnt_bitwidth-1 downto 0)")
-        self.entity.port.add(
-            name="rec_cnt",
-            direction="out",
-            port_type="std_logic_vector(rec_cnt_bitwidth-1 downto 0)")
+
+        if self.n_inh_inputs > 0:
+            self.entity.port.add(
+                name="inh_cnt",
+                direction="out",
+                port_type="std_logic_vector(inh_cnt_bitwidth-1 downto 0)")
+                
+        if self.n_rec_inputs > 0:
+            self.entity.port.add(
+                name="rec_cnt",
+                direction="out",
+                port_type="std_logic_vector(rec_cnt_bitwidth-1 downto 0)")
 
         self.entity.port.add(
             name="ready",
@@ -147,14 +153,16 @@ class MultiInput(VHDLblock):
             name="exc",
             direction="out",
             port_type="std_logic")
-        self.entity.port.add(
-            name="inh",
-            direction="out",
-            port_type="std_logic")
-        self.entity.port.add(
-            name="rec",
-            direction="out",
-            port_type="std_logic")
+        if self.n_inh_inputs > 0:
+            self.entity.port.add(
+                name="inh",
+                direction="out",
+                port_type="std_logic")
+        if self.n_rec_inputs > 0:
+            self.entity.port.add(
+                name="rec",
+                direction="out",
+                port_type="std_logic")
         self.entity.port.add(
             name="out_sample",
             direction="out",

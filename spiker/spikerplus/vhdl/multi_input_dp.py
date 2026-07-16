@@ -95,11 +95,16 @@ class MultiInputDP(VHDLblock):
 			direction	= "in",
 			port_type	= "std_logic_vector(n_exc_inputs-1 " 
 						"downto 0)")
-		self.entity.port.add(
-			name 		= "inh_spikes", 
-			direction	= "in",
-			port_type	= "std_logic_vector(n_inh_inputs-1 " 
-						"downto 0)")
+        if self.n_inh_inputs > 0:
+            self.entity.port.add(
+                name="inh_spikes",
+                direction="in",
+                port_type="std_logic_vector(n_inh_inputs-1 downto 0)")
+        if self.n_rec_inputs > 0:
+            self.entity.port.add(
+                name="rec_spikes",
+                direction="in",
+                port_type="std_logic_vector(n_rec_inputs-1 downto 0)")
 
 		# Input controls
 		self.entity.port.add(
@@ -118,22 +123,41 @@ class MultiInputDP(VHDLblock):
 			name 		= "exc_cnt_rst_n", 
 			direction	= "in", 
 			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "inh_sample", 
-			direction	= "in", 
-			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "inh_rst_n", 
-			direction	= "in", 
-			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "inh_cnt_en", 
-			direction	= "in", 
-			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "inh_cnt_rst_n", 
-			direction	= "in", 
-			port_type	= "std_logic")
+
+		if self.n_inh_inputs > 0:
+			self.entity.port.add(
+				name 		= "inh_sample", 
+				direction	= "in", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "inh_rst_n", 
+				direction	= "in", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "inh_cnt_en", 
+				direction	= "in", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "inh_cnt_rst_n", 
+				direction	= "in", 
+				port_type	= "std_logic")
+		if self.n_rec_inputs > 0:
+			self.entity.port.add(
+				name 		= "rec_sample", 
+				direction	= "in", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "rec_rst_n", 
+				direction	= "in", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "rec_cnt_en", 
+				direction	= "in", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "rec_cnt_rst_n", 
+				direction	= "in", 
+				port_type	= "std_logic")
 
 		# Output
 		self.entity.port.add(
@@ -154,24 +178,44 @@ class MultiInputDP(VHDLblock):
 			port_type	= "std_logic_vector("
 						"exc_cnt_bitwidth - 1 "
 						"downto 0)")
-		self.entity.port.add(
-			name 		= "inh_yes", 
-			direction	= "out", 
-			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "inh_spike", 
-			direction	= "out", 
-			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "inh_stop", 
-			direction	= "out", 
-			port_type	= "std_logic")
-		self.entity.port.add(
-			name 		= "inh_cnt", 
-			direction	= "out", 
-			port_type	= "std_logic_vector("
-						"inh_cnt_bitwidth - 1 "
-						"downto 0)")
+		if self.n_inh_inputs > 0:
+			self.entity.port.add(
+				name 		= "inh_yes", 
+				direction	= "out", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "inh_spike", 
+				direction	= "out", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "inh_stop", 
+				direction	= "out", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "inh_cnt", 
+				direction	= "out", 
+				port_type	= "std_logic_vector("
+							"inh_cnt_bitwidth - 1 "
+							"downto 0)")
+		if self.n_rec_inputs > 0:
+			self.entity.port.add(
+				name 		= "rec_yes", 
+				direction	= "out", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "rec_spike", 
+				direction	= "out", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "rec_stop", 
+				direction	= "out", 
+				port_type	= "std_logic")
+			self.entity.port.add(
+				name 		= "rec_cnt", 
+				direction	= "out", 
+				port_type	= "std_logic_vector("
+							"rec_cnt_bitwidth - 1 "
+							"downto 0)")
 
 		# Signals
 		self.architecture.signal.add(

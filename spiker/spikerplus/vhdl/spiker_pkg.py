@@ -15,6 +15,7 @@ class SpikerPackage(Package):
         self.pkg_dec.type_list["neuron_states"].add("inhibit")
         self.pkg_dec.type_list["neuron_states"].add("fire")
         self.pkg_dec.type_list["neuron_states"].add("leak")
+        self.pkg_dec.type_list["neuron_states"].add("rec_phase")   # <-- thêm
 
         self.pkg_dec.type_list.add("mi_states", "Enumeration")
         self.pkg_dec.type_list["mi_states"].add("reset")
@@ -23,16 +24,15 @@ class SpikerPackage(Package):
         self.pkg_dec.type_list["mi_states"].add("init_wait")
         self.pkg_dec.type_list["mi_states"].add("init")
         self.pkg_dec.type_list["mi_states"].add("sample")
-        # Các trạng thái cũ
         self.pkg_dec.type_list["mi_states"].add("exc_inh_wait")
         self.pkg_dec.type_list["mi_states"].add("exc_update_full")
         self.pkg_dec.type_list["mi_states"].add("inh_wait_full")
         self.pkg_dec.type_list["mi_states"].add("inh_update_full")
         self.pkg_dec.type_list["mi_states"].add("exc_wait")
-        self.pkg_dec.type_list["mi_states"].add("exc_update")
-        self.pkg_dec.type_list["mi_states"].add("inh_wait")
         self.pkg_dec.type_list["mi_states"].add("inh_update")
-        # Thêm các trạng thái mới cho rec
+        self.pkg_dec.type_list["mi_states"].add("inh_wait")
+        self.pkg_dec.type_list["mi_states"].add("exc_update")
+        # thêm các trạng thái rec đã có trước đó
         self.pkg_dec.type_list["mi_states"].add("rec_wait")
         self.pkg_dec.type_list["mi_states"].add("rec_update")
         self.pkg_dec.type_list["mi_states"].add("rec_wait_full")
