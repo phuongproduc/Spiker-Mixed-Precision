@@ -233,7 +233,7 @@ class Network(VHDLblock, dict):
             # Add layer's output signals 
             for _, port in layer_ports:
 
-                if port.direction is "out" and port.name is not "ready":
+                if port.direction is "out" and port.name != "ready":
 
                     for _, generic in layer.entity.generic.items():
 
