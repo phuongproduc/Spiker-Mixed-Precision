@@ -9,7 +9,6 @@ from .vhdl import track_signals, debug_component, sub_components, write_file_all
 from .vhdltools.vhdl_block import VHDLblock
 
 class LIFneuron(VHDLblock):
-
     def __init__(self, bitwidth=16, w_inh_bw=16, w_exc_bw=16,
                  shift=10, reset="fixed", debug=False, debug_list=[]):
         self.reset_types = ["fixed", "subtractive", "none"]
@@ -75,7 +74,7 @@ class LIFneuron(VHDLblock):
             self.entity.port.add(name="exc_weight", direction="in",
                                  port_type="signed(neuron_bit_width-1 downto 0)")
 
-        # inh_weight (vẫn giữ nhưng không dùng)
+        # inh_weight
         if self.w_inh_bw < self.bitwidth:
             self.entity.port.add(name="inh_weight", direction="in",
                                  port_type="signed(inh_weights_bit_width-1 downto 0)")
@@ -83,7 +82,7 @@ class LIFneuron(VHDLblock):
             self.entity.port.add(name="inh_weight", direction="in",
                                  port_type="signed(neuron_bit_width-1 downto 0)")
 
-        # rec_weight (thêm)
+        # rec_weight
         if self.w_exc_bw < self.bitwidth:
             self.entity.port.add(name="rec_weight", direction="in",
                                  port_type="signed(exc_weights_bit_width-1 downto 0)")
@@ -97,10 +96,10 @@ class LIFneuron(VHDLblock):
         self.entity.port.add(name="restart", direction="in", port_type="std_logic")
         self.entity.port.add(name="exc", direction="in", port_type="std_logic")
         self.entity.port.add(name="inh", direction="in", port_type="std_logic")
-        self.entity.port.add(name="rec", direction="in", port_type="std_logic")   # thêm
+        self.entity.port.add(name="rec", direction="in", port_type="std_logic")
         self.entity.port.add(name="exc_spike", direction="in", port_type="std_logic")
         self.entity.port.add(name="inh_spike", direction="in", port_type="std_logic")
-        self.entity.port.add(name="rec_spike", direction="in", port_type="std_logic")   # thêm
+        self.entity.port.add(name="rec_spike", direction="in", port_type="std_logic")
 
         # Output
         self.entity.port.add(name="neuron_ready", direction="out", port_type="std_logic")
@@ -130,7 +129,6 @@ class LIFneuron(VHDLblock):
             self.architecture.signal.add(name="masked_inh_weight",
                                          signal_type="signed(neuron_bit_width-1 downto 0)")
 
-        # masked_rec_weight
         if self.w_exc_bw < self.bitwidth:
             self.architecture.signal.add(name="masked_rec_weight",
                                          signal_type="signed(exc_weights_bit_width-1 downto 0)")
@@ -155,6 +153,7 @@ class LIFneuron(VHDLblock):
         self.architecture.instances.add(self.control_unit, "control_unit")
         self.architecture.instances["control_unit"].generic_map()
         self.architecture.instances["control_unit"].port_map()
+        self.architecture.instances["control_unit"].p_map.add("rec", "rec")   # kết nối rec
 
         # Exc mask
         self.architecture.instances.add(self.and_mask, "exc_mask")
