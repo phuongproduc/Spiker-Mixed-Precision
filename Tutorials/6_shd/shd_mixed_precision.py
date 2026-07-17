@@ -433,9 +433,9 @@ if __name__ == '__main__':
             "n_neurons"      : n_hidden,
             "alpha"          : 0.9,      # synaptic decay
             "learn_alpha"    : False,
-            "beta"           : 0.9,   # membrane decay
+            "beta"           : 0.95,   # membrane decay
             "learn_beta"     : True,
-            "threshold"      : 0.8,
+            "threshold"      : 0.3,
             "learn_threshold": True,
             "reset_mechanism": "subtract",
         },
@@ -445,7 +445,7 @@ if __name__ == '__main__':
             "n_neurons"      : n_output,
             "beta"           : 0.9375,
             "learn_beta"     : True,
-            "threshold"      : 0.8,
+            "threshold"      : 0.3,
             "learn_threshold": True,
             "reset_mechanism": "none",
         },
@@ -456,11 +456,11 @@ if __name__ == '__main__':
 
     if not os.path.exists(MODEL_PATH):
         log.info(">>> Tiến hành phóng đại trọng số khởi tạo lớp ẩn...")
-        #with torch.no_grad():
-            #for name, param in snn.named_parameters():
-                #if "layer_0" in name and "weight" in name:
+        with torch.no_grad():
+            for name, param in snn.named_parameters():
+                if "layer_0" in name and "weight" in name:
                     # Nhân ma trận trọng số ban đầu lên 4 hoặc 5 lần
-                    #param.data.mul_(4.5)
+                    param.data.mul_(2.0)
     # Override dropout probability after network construction
     snn.layers["drop1"].p = 0.2
     snn.layers["drop2"].p = 0.2
@@ -469,7 +469,7 @@ if __name__ == '__main__':
         snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
     else:
         # === Huấn luyện với Early Stopping ===
-        trainer = Trainer(snn, readout_type='mem_avg')
+        trainer = Trainer(snn, readout_type='mem_avg', sparsity_weight = 1e-3, target_firing_rate = 0.08)
         best_val_acc = 0.0
         patience = 30
         wait = 0
@@ -479,7 +479,7 @@ if __name__ == '__main__':
         lr = 1e-4
         weight_decay = 1e-4
         trainer.optimizer = torch.optim.Adam(
-            snn.parameters(), lr=lr, betas=(0.9, 0.999), weight_decay=5e-5)
+            snn.parameters(), lr=lr, betas=(0.9, 0.999), weight_decay=1e-5)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             trainer.optimizer, mode='max', factor=0.5, patience=15)
 
