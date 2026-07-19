@@ -1,60 +1,45 @@
 """
 shd_mixed_precision.py
 Pipeline: Train SNN trên SHD → Grid-search mixed-precision → Báo cáo + VHDL
-
-Yêu cầu:
-    pip install torch tonic snntorch pandas matplotlib seaborn tabulate
-
-Dataset SHD (Spiking Heidelberg Digits):
-    - 20 classes (0–9 tiếng Anh + tiếng Đức)
-    - Input: 700 frequency channels
-    - Tự động tải khi chạy lần đầu (khoảng 1.3 GB)
 """
 
-# ── Tắt warning font NotoColorEmoji ──────────────────────────────────────────
 import warnings, logging
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 warnings.filterwarnings("ignore", message=".*Non-scalable fonts.*")
 warnings.filterwarnings("ignore", category=UserWarning)
 
-import os, sys, json, datetime
+import os, sys, json, datetime, math
 import torch
 from torch.utils.data import DataLoader
+import numpy as np
+import snntorch.surrogate as surrogate   # <-- THÊM DÒNG NÀY
 
-# ── Import spikerplus ─────────────────────────────────────────────────────────
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "spiker_mixed"))
 from spikerplus.dataloaders.shd_dl import ShdDL
 from spikerplus.net_builder        import NetBuilder
 from spikerplus.trainer            import Trainer
-from spikerplus.optimizer          import Optimizer
+from spikerplus.optimizer          import Optimizer, QuantSNN
 from spikerplus.vhdl_generator     import VhdlGenerator
 from spikerplus.vhdl               import write_vhdl
 
 # ============================================================================
-# CẤU HÌNH – chỉnh tại đây
+# Cấu hình
 # ============================================================================
 DATA_DIR    = "SHD/data"
 BATCH_SIZE  = 64
 NUM_STEPS   = 200
-N_EPOCHS    = 80   # syn neuron cần nhiều epoch hơn lif để hội tụ
-
 MODEL_PATH  = "snn_shd.pt"
 RESULTS_DIR = "results_2"
 VHDL_OUT_DIR = os.path.join(RESULTS_DIR, "SpikerSHD_MixedPrecision")
-
-# True = range hẹp (chạy nhanh, test);  False = full search (báo cáo)
 DEMO_MODE   = True
-# Budget ước lượng bộ nhớ (kbits) để giới hạn BRAM; đặt None nếu muốn bỏ qua.
-MAX_BITS    = 1600
-
+MAX_BITS    = None
 
 # ============================================================================
-# REPORT GENERATION  (giống mnist, chỉ đổi nhãn layer)
+# REPORT GENERATION  (giữ nguyên, không thay đổi)
 # ============================================================================
 
 def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
                     uniform_config, n_in, n_h, n_out, optimizer, results_dir, log_path):
-
     import numpy as np
     import matplotlib
     matplotlib.use("Agg")
@@ -98,19 +83,16 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
         axis=1,
     )
 
-    # Hằng số từ kết quả
     float_cfg = {ln: {"weights_bw": 32, "neurons_bw": 32, "fp_dec": 16} for ln in best_config}
     MEM_FLOAT   = optimizer.bit_cost(float_cfg, mode="full")
     MEM_UNIFORM = optimizer.bit_cost(uniform_config, mode="full")
     MEM_MIXED   = optimizer.bit_cost(best_config, mode="full")
 
-    # Màu sắc
     C0 = "#2271B5"
     C1 = "#e74c3c"
     CG = "#27ae60"
     CO = "#e67e22"
 
-    # Lưu CSV
     csv_path = os.path.join(results_dir, "all_results.csv")
     df.to_csv(csv_path, index=False, float_format="%.6f")
     logging.info(f"CSV saved → {csv_path}")
@@ -121,7 +103,7 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
         plt.close(fig)
         logging.info(f"  Saved {name}.pdf / .png")
 
-    # ── Fig 1: Quantization sensitivity ──────────────────────────────────────
+    # Fig 1: Quantization sensitivity
     fig, axes = plt.subplots(1, 2, figsize=(9, 4))
     for ax, ln, color, title in zip(
             axes, ["layer_0","layer_1"], [C0, C1],
@@ -163,7 +145,7 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
     plt.tight_layout()
     _save(fig, "fig1_quantization_sensitivity")
 
-    # ── Fig 2: Heatmap ────────────────────────────────────────────────────────
+    # Fig 2: Heatmap
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.8))
     for ax, (ln, title) in zip(axes, [
             ("layer_0","Hidden Layer (128 neurons)"),
@@ -197,7 +179,7 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
     plt.tight_layout()
     _save(fig, "fig2_accuracy_heatmap")
 
-    # ── Fig 3: Pareto frontier ────────────────────────────────────────────────
+    # Fig 3: Pareto frontier
     fig, ax = plt.subplots(figsize=(5.5, 4.2))
     costs = df["bit_cost"].values
     accs  = df["accuracy_pct"].values
@@ -239,7 +221,7 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
     plt.tight_layout()
     _save(fig, "fig3_pareto_frontier")
 
-    # ── Fig 4: Bar comparison ─────────────────────────────────────────────────
+    # Fig 4: Bar comparison
     fig, ax = plt.subplots(figsize=(5, 4))
     bl = ["Float32\n(baseline)", "Uniform\nquantization", "Mixed-precision\n(this work)"]
     ba = [acc_float*100, acc_uniform*100, acc_mixed*100]
@@ -279,7 +261,7 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
     plt.tight_layout()
     _save(fig, "fig4_accuracy_comparison")
 
-    # ── Fig 5: Sensitivity ────────────────────────────────────────────────────
+    # Fig 5: Sensitivity
     fig, axes = plt.subplots(1, 3, figsize=(11, 3.8))
     params  = ["fp_dec", "weights_bw", "neurons_bw"]
     xlabels = ["Fixed-point Decimal Bits (fp_dec)",
@@ -312,7 +294,7 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
     plt.tight_layout()
     _save(fig, "fig5_sensitivity_analysis")
 
-    # ── Summary text ──────────────────────────────────────────────────────────
+    # Summary text
     def _cost2(cfg):
         return optimizer.bit_cost(cfg, mode="full")
 
@@ -373,352 +355,298 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
     logging.info(f"Summary → {p}")
     logging.info(f"Toàn bộ kết quả → {results_dir}/")
 
+# ============================================================================
+# Hàm hỗ trợ
+# ============================================================================
+def round_pow2(x):
+    if x <= 0: return 0.0
+    return 2.0 ** round(math.log2(x))
+
+def compute_sparsity_weight(epoch, val_loss, val_acc, firing_rate,
+                            target_min=0.01, target_max=0.03,
+                            max_weight=1e-4, ramp_epochs=40):
+    epoch_factor = 1.0 - math.exp(-epoch / ramp_epochs)
+    mid = (target_min + target_max) / 2
+    half = (target_max - target_min) / 2
+    rate_error = (firing_rate - mid) / half
+    rate_factor = 1.0 + 0.5 * math.tanh(rate_error * 3)
+    acc_factor = 1.0 / (1.0 + math.exp(-10*(val_acc-0.6)))
+    loss_factor = 1.0 / (1.0 + math.exp(5*(val_loss-1.0)))
+    return max_weight * epoch_factor * rate_factor * acc_factor * loss_factor
+
+def measure_firing_rate(net, dataloader, hidden_layer_name='rlif1'):
+    net.eval()
+    total_spikes = 0
+    total_neurons = 0
+    total_steps = 0
+    device = next(net.parameters()).device
+    with torch.no_grad():
+        for data, _ in dataloader:
+            if data.dim() == 3 and data.shape[1] == net.n_cycles:
+                data = data.permute(1, 0, 2)
+            data = data.to(device)
+            net(data)
+            if hidden_layer_name not in net.spk_rec:
+                spk_keys = [k for k in net.spk_rec.keys() if "fc" not in k and "drop" not in k]
+                if not spk_keys:
+                    return 0.0
+                hidden_layer_name = spk_keys[0]
+            spk = net.spk_rec[hidden_layer_name]
+            total_spikes += spk.sum().item()
+            total_neurons += spk.shape[1] * spk.shape[2]
+            total_steps += spk.shape[0]
+    if total_neurons * total_steps == 0:
+        return 0.0
+    return total_spikes / (total_neurons * total_steps)
 
 # ============================================================================
 # MAIN
 # ============================================================================
-
 if __name__ == '__main__':
     import pandas as pd
-
     os.makedirs(RESULTS_DIR, exist_ok=True)
     log_path = os.path.join(RESULTS_DIR, "run.log")
-    logging.basicConfig(
-        level    = logging.INFO,
-        format   = "%(asctime)s  %(message)s",
-        datefmt  = "%H:%M:%S",
-        handlers = [
-            logging.FileHandler(log_path, mode="w", encoding="utf-8"),
-            logging.StreamHandler(sys.stdout),
-        ],
-    )
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s",
+                        datefmt="%H:%M:%S",
+                        handlers=[logging.FileHandler(log_path, mode="w", encoding="utf-8"),
+                                  logging.StreamHandler(sys.stdout)])
     log = logging.getLogger(__name__)
-    log.info(f"Log → {log_path}")
 
     def collate_shd(batch):
         inputs = [item[0] for item in batch]
         labels = torch.tensor([item[1] for item in batch], dtype=torch.long)
         return torch.stack(inputs, dim=1), labels
 
-    # ── Load SHD ──────────────────────────────────────────────────────────────
-    log.info("=== Load SHD ===")
-    # Tạo DataLoader thủ công (num_workers=0 để tránh lỗi forkserver)
-    # ShdDL.load() không hỗ trợ num_workers=0 trực tiếp
     shd_dl = ShdDL(data_dir=DATA_DIR, num_steps=NUM_STEPS)
-    train_loader = DataLoader(
-        shd_dl.train_set, batch_size=BATCH_SIZE,
-        shuffle=True, num_workers=0, drop_last=True,
-        collate_fn=collate_shd)
-    test_loader  = DataLoader(
-        shd_dl.test_set,  batch_size=BATCH_SIZE,
-        shuffle=True, num_workers=0, drop_last=True,
-        collate_fn=collate_shd)
+    train_loader = DataLoader(shd_dl.train_set, batch_size=BATCH_SIZE,
+                              shuffle=True, num_workers=0, drop_last=True,
+                              collate_fn=collate_shd)
+    test_loader = DataLoader(shd_dl.test_set, batch_size=BATCH_SIZE,
+                             shuffle=True, num_workers=0, drop_last=True,
+                             collate_fn=collate_shd)
 
-    sample   = next(iter(train_loader))
-    n_cycles = sample[0].shape[0]   # timesteps
-    n_inputs  = sample[0].shape[2]  # features (700 cho SHD)
-    n_hidden  = 512
-    n_output  = 20                  # SHD có 20 classes
+    sample = next(iter(train_loader))
+    n_cycles = sample[0].shape[0]
+    n_inputs = sample[0].shape[2]
+    n_hidden = 512
+    n_output = 20
     log.info(f"n_cycles={n_cycles}  n_inputs={n_inputs}  n_output={n_output}")
 
-    # ── Net dict ──────────────────────────────────────────────────────────────
     net_dict = {
-        "n_cycles" : n_cycles,
-        "n_inputs" : n_inputs,
-        # II-order LIF (syn): Isyn (decay α) + Vm (decay β)
-        # Paper Sec 2.2: "II-order LIF excels in handling input sequences
-        # with high temporal information content" → bắt buộc cho audio/SHD
-        "layer_0"  : {
-            "neuron_model"   : "rlif",    # II-order LIF thay vì I-order
-            "n_neurons"      : n_hidden,
-            "alpha"          : 0.9,      # synaptic decay
-            "learn_alpha"    : False,
-            "beta"           : 0.95,   # membrane decay
-            "learn_beta"     : True,
-            "threshold"      : 0.3,
-            "learn_threshold": True,
-            "reset_mechanism": "subtract",
-        },
-        # Readout: I-order LIF (tích lũy spike, không cần temporal dynamics)
-        "layer_1"  : {
-            "neuron_model"   : "lif",
-            "n_neurons"      : n_output,
-            "beta"           : 0.9375,
-            "learn_beta"     : True,
-            "threshold"      : 0.3,
-            "learn_threshold": True,
-            "reset_mechanism": "none",
-        },
+        "n_cycles": n_cycles,
+        "n_inputs": n_inputs,
+        "layer_0": {"neuron_model":"rlif","n_neurons":n_hidden,"alpha":0.9,"learn_alpha":False,
+                    "beta":0.9,"learn_beta":True,"threshold":0.8,"learn_threshold":True,
+                    "reset_mechanism":"subtract"},
+        "layer_1": {"neuron_model":"lif","n_neurons":n_output,"beta":0.9375,"learn_beta":True,
+                    "threshold":0.8,"learn_threshold":True,"reset_mechanism":"none"},
     }
 
-    # ── Train / load checkpoint ───────────────────────────────────────────────
     snn = NetBuilder(net_dict).build()
-
-    if not os.path.exists(MODEL_PATH):
-        log.info(">>> Tiến hành phóng đại trọng số khởi tạo lớp ẩn...")
-        with torch.no_grad():
-            for name, param in snn.named_parameters():
-                if "layer_0" in name and "weight" in name:
-                    # Nhân ma trận trọng số ban đầu lên 4 hoặc 5 lần
-                    param.data.mul_(2.0)
-    # Override dropout probability after network construction
     snn.layers["drop1"].p = 0.2
     snn.layers["drop2"].p = 0.2
+
+    # Surrogate gradient slope
+    for layer in snn.layers.values():
+        if hasattr(layer, 'spike_grad'):
+            layer.spike_grad = surrogate.fast_sigmoid(slope=15)
+
+    # ===== Stage 1+2: Dense + Adaptive Sparsity =====
     if os.path.exists(MODEL_PATH):
-        log.info(f"=== Load checkpoint: {MODEL_PATH} ===")
+        log.info(f"Load checkpoint {MODEL_PATH}")
         snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
     else:
-        # === Huấn luyện với Early Stopping ===
-        trainer = Trainer(snn, readout_type='mem_avg', sparsity_weight = 1e-3, target_firing_rate = 0.08)
+        log.info("Stage 1+2: Dense + Adaptive Sparsity")
+        optimizer = torch.optim.Adam(snn.parameters(), lr=1e-4, betas=(0.9,0.999), weight_decay=5e-5)
+        trainer = Trainer(snn, readout_type='mem_avg', optimizer=optimizer,
+                          dead_zone_range=(0.01,0.03), threshold_reg_weight=1e-4,
+                          threshold_target=0.6, decay_reg_weight=0.0, grad_clip_norm=5.0)
+
+        total_epochs = 200
+        warmup_epochs = 10
+        scheduler_warmup = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda e: min(1.0, (e+1)/warmup_epochs))
+        scheduler_cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_epochs-warmup_epochs, eta_min=1e-6)
+
         best_val_acc = 0.0
         patience = 30
         wait = 0
-        n_epochs_max = 200
-
-        # Giảm learning rate
-        lr = 1e-4
-        weight_decay = 1e-4
-        trainer.optimizer = torch.optim.Adam(
-            snn.parameters(), lr=lr, betas=(0.9, 0.999), weight_decay=1e-5)
-        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-            trainer.optimizer, mode='max', factor=0.5, patience=15)
-
-        log.info(f"=== Bắt đầu huấn luyện với Early Stopping, LR={lr} ===")
-        for epoch in range(n_epochs_max):
-            train_loss, train_acc = trainer.train_one_epoch(train_loader)
+        for epoch in range(total_epochs):
+            train_loss, train_acc = trainer.train_one_epoch(train_loader, epoch=epoch)
             val_loss, val_acc = trainer.evaluate(test_loader)
+            val_rate = measure_firing_rate(snn, test_loader, 'rlif1')
+            new_lambda = compute_sparsity_weight(epoch, val_loss, val_acc, val_rate)
+            trainer.set_sparsity_weight(new_lambda)
 
-            trainer.log(epoch, train_loss, val_loss, train_acc, val_acc, start_time=None)
-            scheduler.step(val_acc)
+            if epoch < warmup_epochs:
+                scheduler_warmup.step()
+            else:
+                scheduler_cosine.step()
+
+            trainer.log(epoch, train_loss, val_loss, train_acc, val_acc)
+            if epoch % 5 == 0:
+                log.info(f"  FR={val_rate*100:.2f}%, λ={new_lambda:.2e}")
 
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
                 wait = 0
                 torch.save(snn.state_dict(), MODEL_PATH)
-                log.info(f"  >>> Best model updated at epoch {epoch+1} (Acc: {val_acc*100:.2f}%)")
             else:
                 wait += 1
                 if wait >= patience:
-                    log.info(f"  >>> Early stopping triggered after {epoch+1} epochs. Best Acc: {best_val_acc*100:.2f}%")
+                    log.info(f"Early stop at epoch {epoch+1}")
                     break
 
-        snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
-        log.info(f"Train completed. Best validation accuracy: {best_val_acc*100:.2f}%")
-        log.info(f"Checkpoint saved → {MODEL_PATH}")
+        # Lưu optimizer state cuối và lr cuối
+        optimizer_state = optimizer.state_dict()
+        final_lr = scheduler_cosine.get_last_lr()[0] if epoch >= warmup_epochs else 1e-4
+        log.info(f"Final LR: {final_lr:.2e}")
+        snn.load_state_dict(torch.load(MODEL_PATH))
+        log.info(f"Best val acc: {best_val_acc*100:.2f}%")
 
-    # ── Đo firing rate của lớp ẩn ──────────────────────────────────────────────
-    def measure_firing_rate(net, dataloader, hidden_layer_name='rlif1'):
-        """
-        Tính firing rate trung bình của một layer neuron trên toàn bộ test set.
-        Trả về giá trị float trong khoảng [0, 1].
-        """
-        net.eval()
-        total_spikes = 0
-        total_neurons = 0
-        total_steps = 0
-        # Lấy device từ tham số đầu tiên
-        device = next(net.parameters()).device
-
-        with torch.no_grad():
-            for data, _ in dataloader:
-                # Đảm bảo shape: (time, batch, features)
-                if data.dim() == 3 and data.shape[1] == net.n_cycles:
-                    data = data.permute(1, 0, 2)
-                data = data.to(device)
-                net(data)
-                
-                # Lấy spike tensor của layer cần đo
-                spk = net.spk_rec[hidden_layer_name]  # shape: (time, batch, n_neurons)
-                total_spikes += spk.sum().item()
-                total_neurons += spk.shape[1] * spk.shape[2]  # batch * n_neurons
-                total_steps += spk.shape[0]  # số timesteps
-
-        firing_rate = total_spikes / (total_neurons * total_steps)
-        return firing_rate
-
-    # Sử dụng ngay sau khi có mô hình float32 (snn)
-    fr = measure_firing_rate(snn, test_loader, 'rlif1')
-    print(f"\n🔥 Firing rate của lớp ẩn (rlif1): {fr:.4f} ({fr*100:.2f}%)")
-
-    # ── Float32 baseline ──────────────────────────────────────────────────────
-    log.info("=== Float32 baseline ===")
-    # Dùng cùng readout_type như khi huấn luyện
+    # Float32 baseline
     _, acc_float = Trainer(snn, readout_type='mem_avg').evaluate(test_loader)
     log.info(f"Float32 accuracy: {acc_float*100:.2f}%")
 
-    # ── Diagnostic: weight range để verify fp_dec phù hợp ──────────────────────
-    log.info("=== Diagnostic: Weight distribution ===")
-    for key, val in snn.state_dict().items():
-        if "weight" in key:
-            pct_zero = (val.abs() < 0.015).float().mean() * 100
-            log.info(f"  {key}: std={val.std():.4f}, "
-                     f"max={val.abs().max():.4f}, "
-                     f"% near-zero(<0.015)={pct_zero:.1f}%")
-    # Nếu % near-zero > 30% với fp_dec hiện tại → tăng fp_dec hoặc tăng weights_bw
+    # ===== Stage 3: Sensitivity analysis =====
+    log.info("=== Sensitivity analysis ===")
+    # Tạo Optimizer tạm chỉ để chạy sensitivity
+    temp_opt = Optimizer(snn, net_dict, {})  # config rỗng, nhưng sẽ dùng sensitivity_scan
+    sens_results = temp_opt.sensitivity_scan(test_loader, ref_bw=8, low_bw=4)
+    for r in sens_results:
+        log.info(f"  {r['layer']}: loss={r['acc_loss_pp']:.2f}pp, sensitive={r['sensitive']}")
 
-    # ── Optim config ──────────────────────────────────────────────────────────
-    # SHD weights rất nhỏ (std ≈ 0.022 với 700 inputs) → cần fp_dec CAO hơn MNIST
-    # Nếu fp_dec quá thấp: quantum lớn → ~40-83% weights bị làm tròn về 0 → mạng hỏng
-    # Constraint trong optimizer: fp_dec ≤ weights_bw - 1
-    #   → weights_bw phải ≥ fp_dec + 1  (ví dụ fp_dec=7 cần weights_bw ≥ 8)
+    # ===== Stage 4: Grid Search với bounds thu hẹp =====
+    log.info("=== Grid Search (thu hẹp) ===")
+    bounds = temp_opt.get_search_bounds_from_sensitivity(sens_results, ref_bw=8, low_bw=4, threshold=1.0)
+    optim_config = {}
+    for ln, b in bounds.items():
+        optim_config[ln] = {
+            "weights_bw": {"min": b['weights_bw'][0], "max": b['weights_bw'][1]},
+            "neurons_bw": {"min": b['neurons_bw'][0], "max": b['neurons_bw'][1]},
+            "fp_dec": {"min": b['fp_dec'][0], "max": b['fp_dec'][1]}
+        }
+    # Nếu DEMO_MODE, thu hẹp hơn nữa
     if DEMO_MODE:
-        log.info("=== DEMO MODE ===")
-        # fp_dec range: 6-8 (cao hơn MNIST vì SHD weights nhỏ hơn ~10x)
-        # weights_bw: ≥ fp_dec+1 để pass _is_valid constraint
-        # Tổng combo sau lọc _is_valid: ~200 (tương đương MNIST DEMO)
-        optim_config = {
-            "layer_0": {
-                "weights_bw": {"min": 8,  "max": 12},  # ≥ fp_dec+1=7
-                "neurons_bw": {"min": 8,  "max": 12},
-                "fp_dec"    : {"min": 6,  "max": 9},   # quantum ≤ 0.016, ~21% về 0
-            },
-            "layer_1": {
-                "weights_bw": {"min": 7,  "max": 10},   # ≥ fp_dec+1=7
-                "neurons_bw": {"min": 6,  "max": 10},
-                "fp_dec"    : {"min": 6,  "max": 8},
-            },
-        }
-    else:
-        log.info("=== FULL MODE ===")
-        # Full search: quét rộng để tìm điểm knee trên Pareto frontier
-        # Với bw nhỏ (< fp_dec+1) sẽ bị _is_valid filter → không ảnh hưởng kết quả
-        optim_config = {
-            "layer_0": {
-                "weights_bw": {"min": 6,  "max": 12},
-                "neurons_bw": {"min": 6,  "max": 12},
-                "fp_dec"    : {"min": 5,  "max": 9},
-            },
-            "layer_1": {
-                "weights_bw": {"min": 6,  "max": 10},
-                "neurons_bw": {"min": 6,  "max": 10},
-                "fp_dec"    : {"min": 5,  "max": 8},
-            },
-        }
+        for ln in optim_config:
+            optim_config[ln]["weights_bw"]["max"] = min(optim_config[ln]["weights_bw"]["max"], 8)
+            optim_config[ln]["neurons_bw"]["max"] = min(optim_config[ln]["neurons_bw"]["max"], 8)
+            optim_config[ln]["fp_dec"]["max"] = min(optim_config[ln]["fp_dec"]["max"], 6)
+    log.info(f"Search bounds: {json.dumps(optim_config, indent=2)}")
 
-    # ── Grid search ───────────────────────────────────────────────────────────
-    log.info("=== Grid search mixed-precision ===")
     opt = Optimizer(snn, net_dict, optim_config)
-    try:
-        opt.optimize(test_loader, max_bits=MAX_BITS)
-    except RuntimeError as exc:
-        log.warning(f"Không tìm thấy cấu hình phù hợp với budget {MAX_BITS} kbits: {exc}")
-        log.warning("Thử lại mà không áp dụng budget để lấy cấu hình tốt nhất...")
-        opt.optimize(test_loader)
-    opt.save_best_config(os.path.join(RESULTS_DIR, "best_config.json"))
-    log.info(f"Best config:\n{json.dumps(opt.best_config, indent=4)}")
+    results = opt.optimize(test_loader, max_bits=MAX_BITS)
+    best_config = opt.best_config
+    log.info(f"Best config: {json.dumps(best_config, indent=2)}")
 
-    best_cost = opt.bit_cost(opt.best_config, mode="baseline")
-    best_bram = opt.bram_count(opt.best_config)
-    log.info(f"Best config memory estimate: {best_cost:.1f} kbits, ~{best_bram} BRAM(36Kb)")
+    # ===== Stage 5: QAT với best_config =====
+    log.info("=== QAT with best config ===")
+    quant_snn = QuantSNN(net_dict, best_config, stochastic=True)
+    quant_snn.load_state_dict(snn.state_dict())
 
-    # ── So sánh uniform vs mixed ──────────────────────────────────────────────
-    def _uniform(best):
-        mw = max(v["weights_bw"] for v in best.values())
-        mn = max(v["neurons_bw"] for v in best.values())
-        mf = max(v["fp_dec"]     for v in best.values())
-        return {ln: {"weights_bw":mw,"neurons_bw":mn,"fp_dec":mf} for ln in best}
+    # Kế thừa learning rate cuối của float, nhân 0.2
+    qat_lr = final_lr * 0.2
+    log.info(f"QAT initial lr: {qat_lr:.2e}")
+    optimizer_qat = torch.optim.Adam(quant_snn.parameters(), lr=qat_lr, weight_decay=1e-5)
+    # Có thể load optimizer state nếu muốn, nhưng do thêm quantizer nên bỏ qua
 
-    uniform_config = _uniform(opt.best_config)
-    opt.build_quant_snn(uniform_config);  _, acc_uniform = opt.evaluate(test_loader)
-    opt.build_quant_snn(opt.best_config); _, acc_mixed   = opt.evaluate(test_loader)
+    trainer_qat = Trainer(quant_snn, readout_type='mem_avg', optimizer=optimizer_qat,
+                          dead_zone_range=(0.01,0.03), threshold_reg_weight=1e-4,
+                          threshold_target=0.6, decay_reg_weight=5e-4, grad_clip_norm=5.0)
+    trainer_qat.set_sparsity_weight(1e-4)  # duy trì sparsity
+    scheduler_qat = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer_qat, T_max=40, eta_min=qat_lr * 0.1)
 
-    log.info(f"\n{'='*52}\n"
-             f"  Float32  : {acc_float*100:.2f}%\n"
-             f"  Uniform  : {acc_uniform*100:.2f}%\n"
-             f"  Mixed    : {acc_mixed*100:.2f}%\n"
-             f"{'='*52}")
+    best_qat_acc = 0.0
+    patience_qat = 10
+    wait_qat = 0
+    for epoch in range(40):
+        train_loss, train_acc = trainer_qat.train_one_epoch(train_loader, epoch=epoch)
+        val_loss, val_acc = trainer_qat.evaluate(test_loader)
+        scheduler_qat.step()
+        trainer_qat.log(epoch, train_loss, val_loss, train_acc, val_acc)
+        if val_acc > best_qat_acc:
+            best_qat_acc = val_acc
+            wait_qat = 0
+            torch.save(quant_snn.state_dict(), "quant_best.pt")
+        else:
+            wait_qat += 1
+            if wait_qat >= patience_qat:
+                log.info(f"Early stop QAT at epoch {epoch+1}")
+                break
+    quant_snn.load_state_dict(torch.load("quant_best.pt"))
+    log.info(f"QAT best acc: {best_qat_acc*100:.2f}%")
+    snn = quant_snn
 
-    # ── Báo cáo + biểu đồ ────────────────────────────────────────────────────
-    log.info("=== Sinh báo cáo ===")
-    generate_report(
-        df              = pd.DataFrame(opt.results),
-        best_config     = opt.best_config,
-        acc_float       = acc_float,
-        acc_uniform     = acc_uniform,
-        acc_mixed       = acc_mixed,
-        uniform_config  = uniform_config,
-        n_in            = n_inputs,
-        n_h             = n_hidden,
-        n_out           = n_output,
-        optimizer       = opt,
-        results_dir     = RESULTS_DIR,
-        log_path        = log_path,
-    )
-    # =====================================================================
-    # QUANTIZATION-AWARE DECAY (QAD) & FINE-TUNING
-    # =====================================================================
-
-    # 1. Khởi tạo trainer cho mạng lượng tử hóa tốt nhất (opt.net) để fine-tune
-    # Điều này đảm bảo 'trainer' luôn tồn tại dù bạn có load checkpoint hay không!
-    trainer_q = Trainer(opt.net, readout_type='mem_avg', sparsity_weight=1e-3)
-    
-    # Định nghĩa các mốc decay mà VHDL Generator hỗ trợ (dựa trên pow2_shift)
-    # shift = int(abs(log2(1 - decay))) -> decay = 1 - 2^(-shift)
-    valid_shifts = np.array([1, 2, 3, 4, 5, 6]) 
-    valid_decays = 1.0 - (2.0 ** (-valid_shifts)) 
-    # Các mốc thực tế: [0.5, 0.75, 0.875, 0.9375, 0.96875, 0.984375]
-
-    def round_to_hardware_decay(val):
-        """Tìm giá trị decay phần cứng gần nhất với giá trị float đã học"""
-        idx = np.abs(valid_decays - val).argmin()
+    # ===== Stage 6: Power‑of‑Two Projection và Recovery =====
+    log.info("=== Power-of-Two Projection and Recovery ===")
+    valid_shifts = np.array([1,2,3,4,5,6])
+    valid_decays = 1.0 - 2.0**(-valid_shifts)
+    def round_decay(x):
+        idx = np.abs(valid_decays - x).argmin()
         return float(valid_decays[idx])
 
-    print("\n--- BẮT ĐẦU QUÁ TRÌNH LÀM TRÒN DECAY VỀ MỐC PHẦN CỨNG ---")
-
-    # 2. Đọc mô hình tốt nhất sau lượng tử (opt.net) và chuyển sang chế độ eval
-    opt.net.eval()
-
-    # Tiến hành ép cứng các tham số alpha/beta về mốc Power-of-Two trực tiếp trên opt.net
     with torch.no_grad():
-        for name, param in opt.net.named_parameters():
-            if "beta" in name or "alpha" in name:
-                original_val = param.data.item()
-                rounded_val = round_to_hardware_decay(original_val)
-                
-                # Gán giá trị đã làm tròn ngược lại vào tham số mô hình
-                param.fill_(rounded_val)
-                # KHÓA THAM SỐ: Không cho phép học hay cập nhật decay này nữa
-                param.requires_grad = False 
-                
-                # Tính toán shift tương ứng mà VHDL sẽ nhận được[cite: 3]
-                calculated_shift = int(abs(np.log2(1.0 - rounded_val)))[cite: 3]
-                print(f"-> {name}: {original_val:.6f}  ==> Làm tròn: {rounded_val:.6f} (VHDL Shift: {calculated_shift})")[cite: 3]
+        for name, param in snn.named_parameters():
+            if 'beta' in name or 'alpha' in name:
+                rounded = round_decay(param.item())
+                param.fill_(rounded)
+                param.requires_grad = False
 
-    # 3. Tiến hành Fine-tuning (Học bù) trực tiếp trên opt.net trong 3 Epochs
-    # Lúc này, chỉ có các ma trận trọng số (weights) được cập nhật để thích ứng với các mức decay mới
-    print("\n--- BẮT ĐẦU FINE-TUNING ĐỂ BÙ ĐẮP SAI SỐ (WEIGHTS UPDATE ONLY) ---")
-    opt.net.train() # Chuyển mô hình lượng tử về lại chế độ huấn luyện
+    # Freeze threshold, chỉ train weight và bias
+    for name, param in snn.named_parameters():
+        if 'beta' in name or 'alpha' in name or 'threshold' in name:
+            param.requires_grad = False
+        else:
+            param.requires_grad = True
 
-    # Cấu hình optimizer riêng cho pha fine-tune của opt.net với Learning Rate rất nhỏ
-    fine_tune_lr = 1e-5 
-    trainer_q.optimizer = torch.optim.Adam(
-        filter(lambda p: p.requires_grad, opt.net.parameters()), 
-        lr=fine_tune_lr, 
-        weight_decay=5e-5
-    )
+    optimizer_rec = torch.optim.Adam(filter(lambda p: p.requires_grad, snn.parameters()),
+                                     lr=1e-5, weight_decay=1e-5)
+    trainer_rec = Trainer(snn, readout_type='mem_avg', optimizer=optimizer_rec,
+                          dead_zone_range=(0.01,0.03), threshold_reg_weight=0.0,
+                          decay_reg_weight=0.0)
+    scheduler_rec = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer_rec, T_max=30, eta_min=1e-7)
 
-    fine_tune_epochs = 3
-    for epoch in range(fine_tune_epochs):
-        # Truyền đầy đủ dataloader vào các hàm train và evaluate
-        train_loss, train_acc = trainer_q.train_one_epoch(train_loader) 
-        val_loss, val_acc = trainer_q.evaluate(test_loader) 
-        print(f"Fine-tune Epoch {epoch+1}/{fine_tune_epochs} - Train Acc: {train_acc:.2f}% | Val Acc: {val_acc:.2f}%")
+    best_rec_acc = 0.0
+    for epoch in range(30):
+        train_loss, train_acc = trainer_rec.train_one_epoch(train_loader, epoch=epoch)
+        val_loss, val_acc = trainer_rec.evaluate(test_loader)
+        scheduler_rec.step()
+        log.info(f"Recovery Epoch {epoch+1}: acc={val_acc*100:.2f}%")
+        if val_acc > best_rec_acc:
+            best_rec_acc = val_acc
+            torch.save(snn.state_dict(), "recovery_best.pt")
+    snn.load_state_dict(torch.load("recovery_best.pt"))
+    log.info(f"Recovery best acc: {best_rec_acc*100:.2f}%")
 
-    print("\n--- HOÀN THÀNH FINE-TUNING ---")
-    opt.net.eval()
+    # ===== Đánh giá cuối cùng =====
+    log.info("=== Final evaluation ===")
+    _, acc_final = Trainer(snn, readout_type='mem_avg').evaluate(test_loader)
+    log.info(f"Final accuracy: {acc_final*100:.2f}%")
 
-    # ── Sinh VHDL từ mô hình opt.net đã được fine-tune ────────────────────────
-    log.info("=== Sinh VHDL ===")
-    gen = VhdlGenerator(opt.net, opt.best_config)
-    write_vhdl(gen.generate(functional=True, interface=True),
-               output_dir=VHDL_OUT_DIR)
-    log.info(f"VHDL → {VHDL_OUT_DIR}/")
-    log.info("=== Hoàn thành ===")
+    # ===== Grid Search again? Không cần vì đã có best_config =====
+    # Tính uniform và mixed accuracy (đã có trong opt)
+    uniform_config = {ln: {"weights_bw": max(v['weights_bw'] for v in best_config.values()),
+                           "neurons_bw": max(v['neurons_bw'] for v in best_config.values()),
+                           "fp_dec": max(v['fp_dec'] for v in best_config.values())}
+                      for ln in best_config}
+    # Gán lại opt.net = snn để dùng evaluate
+    opt.net = snn
+    opt.build_quant_snn(uniform_config)
+    _, acc_uniform = opt.evaluate(test_loader)
+    opt.build_quant_snn(best_config)
+    _, acc_mixed = opt.evaluate(test_loader)
 
-    # ── Sinh VHDL ─────────────────────────────────────────────────────────────
-    log.info("=== Sinh VHDL ===")
-    gen = VhdlGenerator(opt.net, opt.best_config)
-    write_vhdl(gen.generate(functional=True, interface=True),
-               output_dir=VHDL_OUT_DIR)
-    log.info(f"VHDL → {VHDL_OUT_DIR}/")
-    log.info("=== Hoàn thành ===")
+    log.info(f"\n{'='*52}\n  Float32  : {acc_float*100:.2f}%\n  Uniform  : {acc_uniform*100:.2f}%\n  Mixed    : {acc_mixed*100:.2f}%\n{'='*52}")
+
+    # ===== Báo cáo =====
+    # Lưu kết quả của grid search vào dataframe (opt.results đã có)
+    # Nhưng do opt.results đã được tính, ta dùng nó cho báo cáo
+    df = pd.DataFrame(opt.results)
+    generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
+                    uniform_config, n_inputs, n_hidden, n_output, opt, RESULTS_DIR, log_path)
+
+    # ===== VHDL =====
+    log.info("Generating VHDL")
+    gen = VhdlGenerator(snn, best_config)
+    write_vhdl(gen.generate(functional=True, interface=True), output_dir=VHDL_OUT_DIR)
+    log.info(f"VHDL → {VHDL_OUT_DIR}")
+    log.info("Done")
