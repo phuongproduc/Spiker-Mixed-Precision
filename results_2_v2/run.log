@@ -53,3 +53,4 @@
 10:00:52  weight_params (excl bias): 688640, neuron_params (threshold/beta): 6, bias_params: 512
 11:18:33  Epoch 0 train_loss=2.8984 val_loss=2.9904 train_acc=7.57% val_acc=9.77%
 11:18:33    FR=3.46%, λ_sparsity=0.00e+00
+12:55:40  Epoch 1 train_loss=2.2880 val_loss=2.2038 train_acc=16.65% val_acc=35.04%
