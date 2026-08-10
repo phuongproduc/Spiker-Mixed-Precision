@@ -47,7 +47,8 @@ class LIFneuronCU(VHDLblock):
 
         # State transition
         self.architecture.processes.add("state_transition")
-        self.architecture.processes["state_transition"].sensitivity_list.add("clk", "rst_n")
+        self.architecture.processes["state_transition"].sensitivity_list.add("clk")
+        self.architecture.processes["state_transition"].sensitivity_list.add("rst_n")
         self.architecture.processes["state_transition"].if_list.add()
         self.architecture.processes["state_transition"].if_list[0]._if_.conditions.add("rst_n = '0'")
         self.architecture.processes["state_transition"].if_list[0]._if_.body.add("present_state <= reset;")
@@ -58,7 +59,12 @@ class LIFneuronCU(VHDLblock):
 
         # State evaluation
         self.architecture.processes.add("state_evaluation")
-        self.architecture.processes["state_evaluation"].sensitivity_list.add("present_state", "restart", "exc", "inh", "rec", "exceed_v_th")
+        self.architecture.processes["state_evaluation"].sensitivity_list.add("present_state")
+        self.architecture.processes["state_evaluation"].sensitivity_list.add("restart")
+        self.architecture.processes["state_evaluation"].sensitivity_list.add("exc")
+        self.architecture.processes["state_evaluation"].sensitivity_list.add("inh")
+        self.architecture.processes["state_evaluation"].sensitivity_list.add("rec")
+        self.architecture.processes["state_evaluation"].sensitivity_list.add("exceed_v_th")
         self.architecture.processes["state_evaluation"].case_list.add("present_state")
         for state in self.spiker_pkg.pkg_dec.type_list["neuron_states"].typeElement:
             self.architecture.processes["state_evaluation"].case_list["present_state"].when_list.add(state)

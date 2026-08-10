@@ -10,6 +10,11 @@ from .utils import fixed_point_array
 
 
 def _layer_key(name: str) -> str:
+    """Map tên layer sang layer_X (khớp với optimizer._layer_key).
+
+    NetBuilder đặt tên: layer_N → fc(N+1) + neuron <model>(N+1)
+    → số cuối trong tên luôn = chỉ số layer + 1 → dùng num - 1 cho mọi loại.
+    """
     nums = re.findall(r'\d+', name)
     if not nums:
         raise ValueError(f"Không tìm được chỉ số trong tên layer: {name!r}")
@@ -22,8 +27,8 @@ class VhdlGenerator:
         self.optim_config = optim_config
         self.functional  = True
         self._validate_config()
-        self.input_size  = self.input_size(list(self.net.layers)[0])
-        self.output_size = self.output_size(list(self.net.layers)[-2])
+        self.input_size  = self.input_size(None)
+        self.output_size = self.output_size(None)
 
     def _validate_config(self):
         required = {"neurons_bw", "weights_bw", "fp_dec"}
@@ -49,6 +54,9 @@ class VhdlGenerator:
         for layer in self.net.layers:
             if "fc" in layer:
                 ff_w = self.extract_weights(layer)
+            elif "drop" in layer:
+                # Dropout chỉ tồn tại khi training, không có trên phần cứng
+                continue
             else:
                 vhdl_net.add(self.init_layer(layer, ff_w))
         if not interface:
@@ -99,14 +107,25 @@ class VhdlGenerator:
 
     # Các helper giữ nguyên
     def input_size(self, layer):
-        if "fc" in layer:
+        if layer is not None and "fc" in layer:
             return self.extract_weights(layer).shape[1]
-        raise ValueError("Cannot compute size. I need a linear layer")
+        # Fallback: tìm fc layer đầu tiên
+        for l in self.net.layers:
+            if "fc" in l:
+                return self.extract_weights(l).shape[1]
+        raise ValueError("Cannot compute size. No linear layer found")
 
     def output_size(self, layer):
-        if "fc" in layer:
+        if layer is not None and "fc" in layer:
             return self.extract_weights(layer).shape[0]
-        raise ValueError("Cannot compute size. I need a linear layer")
+        # Fallback: tìm fc layer cuối cùng
+        last_fc = None
+        for l in self.net.layers:
+            if "fc" in l:
+                last_fc = l
+        if last_fc:
+            return self.extract_weights(last_fc).shape[0]
+        raise ValueError("Cannot compute size. No linear layer found")
 
     def extract_weights(self, layer):
         if hasattr(self.net.layers[layer], "weight"):

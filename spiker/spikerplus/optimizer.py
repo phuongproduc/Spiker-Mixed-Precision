@@ -12,6 +12,13 @@ def round_pow2(x):
     return 2.0 ** round(math.log2(x))
 
 def _layer_key(name: str) -> str:
+    """Map tên layer/parameter (vd: 'fc1.weight', 'rlif1.threshold') sang 'layer_X'.
+
+    Quy tắc đặt tên trong NetBuilder: layer_N → fc(N+1) + neuron <model>(N+1).
+    Nghĩa là số cuối trong tên luôn = chỉ số layer + 1, nên:
+      fc1/rlif1 → layer_0, fc2/lif2 → layer_1, fc3/lif3 → layer_2, ...
+      (cả fc, drop, bias lẫn neuron if/lif/syn/rif/rlif/rsyn đều dùng num - 1)
+    """
     nums = re.findall(r'\d+', name)
     if not nums:
         raise ValueError(f"Không tìm được chỉ số trong tên: {name!r}")
@@ -84,6 +91,7 @@ class QuantSNN(SNN):
                     else:
                         cur[layer] = F.linear(self.spk[prev_layer], weight_q, bias_q)
                 elif "drop" in layer:
+                    # Use the built-in nn.Dropout layer for consistent behavior
                     cur[layer] = self.layers[layer](cur[prev_layer])
                 else:
                     if layer == "if" + idx:
@@ -119,8 +127,8 @@ class Optimizer(Trainer, NetBuilder):
     _DEFAULTS = {"weights_bw": {"min":4,"max":8}, "neurons_bw": {"min":4,"max":10}, "fp_dec":{"min":2,"max":4}}
     _FPGA_LIMITS = {"weights_bw":(2,32), "neurons_bw":(2,32), "fp_dec":(1,31)}
 
-    def __init__(self, net, net_dict, optim_config, readout_type="mem"):
-        Trainer.__init__(self, net, readout_type)
+    def __init__(self, net, net_dict, optim_config, readout_type="mem", device=None):
+        Trainer.__init__(self, net, readout_type, device=device)
         NetBuilder.__init__(self, net_dict)
         self.quantizer = Quantizer()
         self.state_dict = net.state_dict()
@@ -132,7 +140,10 @@ class Optimizer(Trainer, NetBuilder):
         self.best_config = None
         self.pareto_configs = []
         self.results = []
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if device is not None:
+            self.device = torch.device(device)
+        else:
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def _extract_dimensions(self):
         self._layer_info = {}
@@ -177,12 +188,19 @@ class Optimizer(Trainer, NetBuilder):
             if cfg["fp_dec"] > cfg["neurons_bw"] - 1: return False
         return True
 
+    @staticmethod
+    def _has_recurrent(model):
+        return model in ("rif", "rlif", "rsyn")
+
     def bit_cost(self, layer_configs, mode="baseline"):
         total = 0
         for ln, cfg in layer_configs.items():
             info = self._layer_info[ln]
             n_in, n_out = info["n_in"], info["n_out"]
             total += cfg["weights_bw"] * n_in * n_out
+            # Ma trận recurrent (RLIF/RLIF/RSyn: n_out x n_out) chiếm ROM/BRAM
+            if self._has_recurrent(info["model"]):
+                total += cfg["weights_bw"] * n_out * n_out
             total += cfg["neurons_bw"] * n_out
             if "syn" in info["model"]:
                 total += cfg["neurons_bw"] * n_out
@@ -195,6 +213,8 @@ class Optimizer(Trainer, NetBuilder):
         for ln, cfg in layer_configs.items():
             info = self._layer_info[ln]
             bits = cfg["weights_bw"] * info["n_in"] * info["n_out"]
+            if self._has_recurrent(info["model"]):
+                bits += cfg["weights_bw"] * info["n_out"] * info["n_out"]
             total += (bits + 36863) // 36864
         return total
 

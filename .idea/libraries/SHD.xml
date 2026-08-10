@@ -1,0 +1,10 @@
+<component name="libraryTable">
+  <library name="SHD">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/SHD/data/SHD/shd_test.h5.zip!/" />
+      <root url="jar://$PROJECT_DIR$/SHD/data/SHD/shd_train.h5.zip!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>

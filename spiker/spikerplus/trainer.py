@@ -13,7 +13,7 @@ class Trainer:
     def __init__(self, net, readout_type="mem", optimizer=None,
                  loss_fn=None, dead_zone_range=(0.01, 0.03),
                  threshold_reg_weight=0.0, threshold_target=0.6,
-                 decay_reg_weight=0.0, grad_clip_norm=5.0):
+                 decay_reg_weight=0.0, grad_clip_norm=5.0, device=None):
         self.net = net
         self.readout_type = readout_type
         self.dead_zone_min, self.dead_zone_max = dead_zone_range
@@ -28,7 +28,11 @@ class Trainer:
             self.net.parameters(), lr=5e-4, betas=(0.9, 0.999), weight_decay=1e-4
         )
         self.loss_fn = loss_fn if loss_fn is not None else nn.CrossEntropyLoss()
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        # device: truyền tường minh (vd "cpu") hoặc tự chọn cuda nếu có
+        if device is not None:
+            self.device = torch.device(device)
+        else:
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.net.to(self.device)
 
     def set_sparsity_weight(self, w):

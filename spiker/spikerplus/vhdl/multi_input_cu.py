@@ -59,7 +59,8 @@ class MultiInputCU(VHDLblock):
 
         # ===== State transition process =====
         self.architecture.processes.add("state_transition")
-        self.architecture.processes["state_transition"].sensitivity_list.add("clk", "rst_n")
+        self.architecture.processes["state_transition"].sensitivity_list.add("clk")
+        self.architecture.processes["state_transition"].sensitivity_list.add("rst_n")
         self.architecture.processes["state_transition"].if_list.add()
         self.architecture.processes["state_transition"].if_list[0]._if_.conditions.add("rst_n = '0'")
         self.architecture.processes["state_transition"].if_list[0]._if_.body.add("present_state <= reset;")
@@ -122,7 +123,6 @@ class MultiInputCU(VHDLblock):
         if_exc._else_.body.add("next_state <= exc_wait;")
         sample_body._if_.body.add(if_exc)
         # nếu không có exc
-        sample_body._else_.add()
         if_inh = If()
         if_inh._if_.conditions.add("inh_yes = '1'")
         # nếu inh có spike, kiểm tra rec
@@ -132,7 +132,6 @@ class MultiInputCU(VHDLblock):
         if_inh_rec._else_.body.add("next_state <= inh_wait;")
         if_inh._if_.body.add(if_inh_rec)
         # nếu không có inh
-        if_inh._else_.add()
         if_rec_only = If()
         if_rec_only._if_.conditions.add("rec_yes = '1'")
         if_rec_only._if_.body.add("next_state <= rec_wait;")
@@ -158,21 +157,29 @@ class MultiInputCU(VHDLblock):
 
         # ---- Các trạng thái cho exc_inh_rec (cả 3 kênh) ----
         # exc_inh_wait (đã có)
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["exc_inh_wait"].body.add(
-            If()._if_.conditions.add("neurons_ready = '1'")._if_.body.add("next_state <= exc_update_full;")._else_.body.add("next_state <= exc_inh_wait;")
-        )
+        nr_check_exc_inh = If()
+        nr_check_exc_inh._if_.conditions.add("neurons_ready = '1'")
+        nr_check_exc_inh._if_.body.add("next_state <= exc_update_full;")
+        nr_check_exc_inh._else_.body.add("next_state <= exc_inh_wait;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["exc_inh_wait"].body.add(nr_check_exc_inh)
         # exc_update_full
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["exc_update_full"].body.add(
-            If()._if_.conditions.add("exc_stop = '1'")._if_.body.add("next_state <= inh_wait_full;")._else_.body.add("next_state <= exc_update_full;")
-        )
+        exc_update_full_check = If()
+        exc_update_full_check._if_.conditions.add("exc_stop = '1'")
+        exc_update_full_check._if_.body.add("next_state <= inh_wait_full;")
+        exc_update_full_check._else_.body.add("next_state <= exc_update_full;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["exc_update_full"].body.add(exc_update_full_check)
         # inh_wait_full
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["inh_wait_full"].body.add(
-            If()._if_.conditions.add("neurons_ready = '1'")._if_.body.add("next_state <= inh_update_full;")._else_.body.add("next_state <= inh_wait_full;")
-        )
+        nr_check_inh_full = If()
+        nr_check_inh_full._if_.conditions.add("neurons_ready = '1'")
+        nr_check_inh_full._if_.body.add("next_state <= inh_update_full;")
+        nr_check_inh_full._else_.body.add("next_state <= inh_wait_full;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["inh_wait_full"].body.add(nr_check_inh_full)
         # inh_update_full
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["inh_update_full"].body.add(
-            If()._if_.conditions.add("inh_stop = '1'")._if_.body.add("next_state <= rec_wait_full;")._else_.body.add("next_state <= inh_update_full;")
-        )
+        inh_update_full_check = If()
+        inh_update_full_check._if_.conditions.add("inh_stop = '1'")
+        inh_update_full_check._if_.body.add("next_state <= rec_wait_full;")
+        inh_update_full_check._else_.body.add("next_state <= inh_update_full;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["inh_update_full"].body.add(inh_update_full_check)
 
         # rec_wait_full (mới)
         nr_check_rec_full = If()
@@ -182,27 +189,37 @@ class MultiInputCU(VHDLblock):
         self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["rec_wait_full"].body.add(nr_check_rec_full)
 
         # rec_update_full (mới)
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["rec_update_full"].body.add(
-            If()._if_.conditions.add("rec_stop = '1'")._if_.body.add("next_state <= idle;")._else_.body.add("next_state <= rec_update_full;")
-        )
+        rec_update_full_check = If()
+        rec_update_full_check._if_.conditions.add("rec_stop = '1'")
+        rec_update_full_check._if_.body.add("next_state <= idle;")
+        rec_update_full_check._else_.body.add("next_state <= rec_update_full;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["rec_update_full"].body.add(rec_update_full_check)
 
         # ---- Các trạng thái cho exc_wait, exc_update (đã có) ----
         # exc_wait
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["exc_wait"].body.add(
-            If()._if_.conditions.add("neurons_ready = '1'")._if_.body.add("next_state <= exc_update;")._else_.body.add("next_state <= exc_wait;")
-        )
+        nr_check_exc = If()
+        nr_check_exc._if_.conditions.add("neurons_ready = '1'")
+        nr_check_exc._if_.body.add("next_state <= exc_update;")
+        nr_check_exc._else_.body.add("next_state <= exc_wait;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["exc_wait"].body.add(nr_check_exc)
         # exc_update
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["exc_update"].body.add(
-            If()._if_.conditions.add("exc_stop = '1'")._if_.body.add("next_state <= idle;")._else_.body.add("next_state <= exc_update;")
-        )
+        exc_update_check = If()
+        exc_update_check._if_.conditions.add("exc_stop = '1'")
+        exc_update_check._if_.body.add("next_state <= idle;")
+        exc_update_check._else_.body.add("next_state <= exc_update;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["exc_update"].body.add(exc_update_check)
 
         # inh_wait, inh_update
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["inh_wait"].body.add(
-            If()._if_.conditions.add("neurons_ready = '1'")._if_.body.add("next_state <= inh_update;")._else_.body.add("next_state <= inh_wait;")
-        )
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["inh_update"].body.add(
-            If()._if_.conditions.add("inh_stop = '1'")._if_.body.add("next_state <= idle;")._else_.body.add("next_state <= inh_update;")
-        )
+        nr_check_inh = If()
+        nr_check_inh._if_.conditions.add("neurons_ready = '1'")
+        nr_check_inh._if_.body.add("next_state <= inh_update;")
+        nr_check_inh._else_.body.add("next_state <= inh_wait;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["inh_wait"].body.add(nr_check_inh)
+        inh_update_check = If()
+        inh_update_check._if_.conditions.add("inh_stop = '1'")
+        inh_update_check._if_.body.add("next_state <= idle;")
+        inh_update_check._else_.body.add("next_state <= inh_update;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["inh_update"].body.add(inh_update_check)
 
         # inh_rec_wait (mới, cho trường hợp có cả inh và rec)
         nr_check_inh_rec = If()
