@@ -40,15 +40,26 @@ from spikerplus.vhdl               import write_vhdl
 DATA_DIR    = "SHD/data"
 BATCH_SIZE  = 64
 NUM_STEPS   = 200
-MODEL_PATH  = "snn_shd_v2.pt"  # đổi tên để không conflict với model cũ
-RESULTS_DIR = "results_2_v2"
-VHDL_OUT_DIR = os.path.join(RESULTS_DIR, "SpikerSHD_MixedPrecision_v2")
+# ===== Preset mạng (2 lớp — checkpoint Colab 2-layer) =====
+# Muốn quay lại mạng 3 lớp v2: thêm layer thứ 3 vào danh sách này.
+NET_LAYERS = [
+    {"neuron_model": "rlif", "n_neurons": 512, "alpha": 0.9, "learn_alpha": False,
+     "beta": 0.9295, "learn_beta": True, "threshold": 0.7127, "learn_threshold": True,
+     "reset_mechanism": "subtract"},
+    {"neuron_model": "lif", "n_neurons": 20, "beta": 0.9942, "learn_beta": True,
+     "threshold": 0.4595, "learn_threshold": True, "reset_mechanism": "none"},
+]
+
+MODEL_PATH  = "snn_shd_8705.pt"  # checkpoint Colab; có thể trỏ sang snn_shd_8705.pt
+RESULTS_DIR = "results_2layer"
+VHDL_OUT_DIR = os.path.join(RESULTS_DIR, "SpikerSHD_2layer")
 DEMO_MODE   = True
 MAX_BITS    = None
 DEVICE      = 'cpu'  # ép chạy CPU; đổi 'cuda' khi có GPU
+FAST_SEARCH = True   # True: thu hẹp grid search (khả thi trên CPU/GPU)
 
 # ============================================================================
-# DATA AUGMENTATION (Change 5)
+# DATA AUGMENTATION (Change 5) - Moved to module level for multiprocessing
 # ============================================================================
 class SpikeJitter:
     """Dịch chuyển ngẫu nhiên spike timing ±jitter_max timesteps (vectorized).
@@ -120,14 +131,38 @@ class Augmenter:
             spikes = self.time_shift(spikes)
         return spikes
 
+# Module-level instance - needed for collate_fn to be picklable
 augmenter = Augmenter()
+
+
+def collate_shd(batch):
+    """Collate function for SHD dataset with augmentation.
+
+    Must be at module level for multiprocessing pickling when num_workers > 0.
+    """
+    inputs = [item[0] for item in batch]
+    labels = torch.tensor([item[1] for item in batch], dtype=torch.long)
+    # Apply augmentation on training data
+    # Augment each sample in batch
+    augmented = []
+    for s in inputs:
+        aug_s = augmenter(s)
+        augmented.append(aug_s)
+    return torch.stack(augmented, dim=1), labels
+
+
+def collate_test(batch):
+    """Collate function for SHD test dataset (no augmentation)."""
+    inputs = [item[0] for item in batch]
+    labels = torch.tensor([item[1] for item in batch], dtype=torch.long)
+    return torch.stack(inputs, dim=1), labels
 
 # ============================================================================
 # REPORT GENERATION (giữ nguyên, không thay đổi)
 # ============================================================================
 
 def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
-                    uniform_config, n_in, n_h, n_out, optimizer, results_dir, log_path):
+                    uniform_config, layers, n_in, optimizer, results_dir, log_path):
     import numpy as np
     import matplotlib
     matplotlib.use("Agg")
@@ -195,11 +230,10 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
     n_layers = len(best_config)
     layer_names = sorted(best_config.keys())
     colors = plt.cm.Set1(np.linspace(0, 0.8, n_layers)) if n_layers > 1 else [C0]
-    layer_labels = {
-        "layer_0": "(a) Hidden L0 (RLIF, 512 neurons)",
-        "layer_1": "(b) Hidden L1 (LIF, 128 neurons)",
-        "layer_2": "(c) Output L2 (LIF, 20 neurons)"
-    }
+    layer_labels = {f"layer_{i}": f"({chr(97 + i)}) L{i} "
+                    f"({'RLIF' if l['neuron_model'] == 'rlif' else 'LIF'}, "
+                    f"{l['n_neurons']} neurons)"
+                    for i, l in enumerate(layers)}
     fig, axes = plt.subplots(1, n_layers, figsize=(4.5 * n_layers, 4))
     if n_layers == 1:
         axes = [axes]
@@ -417,7 +451,9 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
         "=" * 62,
         "",
         "── NETWORK ─────────────────────────────────────────────────",
-        f"  {n_in} → {n_h[0]} (RLIF,subtract) → {n_h[1]} (LIF,subtract) → {n_h[2]} (LIF,none)",
+        "  " + str(n_in) + " → " + " → ".join(
+            f"{l['n_neurons']} ({'RLIF' if l['neuron_model']=='rlif' else 'LIF'},"
+            f"{l['reset_mechanism']})" for l in layers),
         "",
         "── GRID SEARCH ─────────────────────────────────────────────",
         f"  Total configs  : {len(df)}",
@@ -443,7 +479,7 @@ def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
         *[f"  {ln}: " + ", ".join(
             f"{p}={df.groupby(f'{ln}_{p}')['accuracy_pct'].std().mean():.3f}%"
             for p in ["fp_dec","weights_bw","neurons_bw"])
-          for ln in ["layer_0","layer_1","layer_2"]],
+          for ln in sorted(best_config)],
         "",
         "=" * 62,
     ])
@@ -523,29 +559,14 @@ if __name__ == '__main__':
     log = logging.getLogger(__name__)
     log.info(f'Device: {DEVICE} | cuda available: {torch.cuda.is_available()}')
 
-    def collate_shd(batch):
-        inputs = [item[0] for item in batch]
-        labels = torch.tensor([item[1] for item in batch], dtype=torch.long)
-        # Change 5: Apply augmentation on training data
-        # Augment each sample in batch
-        augmented = []
-        for s in inputs:
-            aug_s = augmenter(s)
-            augmented.append(aug_s)
-        return torch.stack(augmented, dim=1), labels
-
     shd_dl = ShdDL(data_dir=DATA_DIR, num_steps=NUM_STEPS)
     # Dùng nhiều worker để song song hóa load + augmentation trên CPU (8 cores)
+    # collate_shd / collate_test được định nghĩa ở module level (để worker pickle được)
     NUM_WORKERS = min(4, os.cpu_count() or 1)
     train_loader = DataLoader(shd_dl.train_set, batch_size=BATCH_SIZE,
                               shuffle=True, num_workers=NUM_WORKERS, drop_last=True,
                               collate_fn=collate_shd)
     # Không augment test data
-    def collate_test(batch):
-        inputs = [item[0] for item in batch]
-        labels = torch.tensor([item[1] for item in batch], dtype=torch.long)
-        return torch.stack(inputs, dim=1), labels
-
     test_loader = DataLoader(shd_dl.test_set, batch_size=BATCH_SIZE,
                              shuffle=False, num_workers=NUM_WORKERS, drop_last=False,
                              collate_fn=collate_test)
@@ -554,34 +575,17 @@ if __name__ == '__main__':
     n_cycles = sample[0].shape[0]
     n_inputs = sample[0].shape[2]
 
-    # Change 8: Thêm layer thứ 3 (700→512→128→20)
-    n_hidden_0 = 512   # RLIF
-    n_hidden_1 = 128   # LIF (layer thứ 3 mới)
-    n_output = 20
-    log.info(f"n_cycles={n_cycles}  n_inputs={n_inputs}  n_hidden=[{n_hidden_0},{n_hidden_1}]  n_output={n_output}")
+    log.info(f"n_cycles={n_cycles}  n_inputs={n_inputs}  net="
+             + " → ".join(f"{l['n_neurons']} {l['neuron_model'].upper()}" for l in NET_LAYERS))
 
-    net_dict = {
-        "n_cycles": n_cycles,
-        "n_inputs": n_inputs,
-        # Change 1: Beta 0.9 → 0.9375
-        # Change 7: Threshold init 0.8 (learnable)
-        "layer_0": {"neuron_model":"rlif","n_neurons":n_hidden_0,"alpha":0.9,"learn_alpha":False,
-                    "beta":0.9375,"learn_beta":True,"threshold":0.8,"learn_threshold":True,
-                    "reset_mechanism":"subtract"},
-        # Change 8: Layer thứ 3 mới (LIF)
-        "layer_1": {"neuron_model":"lif","n_neurons":n_hidden_1,"beta":0.9375,"learn_beta":True,
-                    "threshold":0.8,"learn_threshold":True,"reset_mechanism":"subtract"},
-        # Output layer
-        "layer_2": {"neuron_model":"lif","n_neurons":n_output,"beta":0.9375,"learn_beta":True,
-                    "threshold":0.8,"learn_threshold":True,"reset_mechanism":"none"},
-    }
+    net_dict = {"n_cycles": n_cycles, "n_inputs": n_inputs}
+    for i, l in enumerate(NET_LAYERS):
+        net_dict[f"layer_{i}"] = dict(l)   # bản copy để không sửa preset
 
     snn = NetBuilder(net_dict).build()
-    # Change 3: Dropout 0.15 → 0.2
-    snn.layers["drop1"].p = 0.2
-    snn.layers["drop2"].p = 0.2
-    snn.layers["drop3"].p = 0.2
-    log.info(f"Dropout: drop1.p={snn.layers['drop1'].p}, drop2.p={snn.layers['drop2'].p}, drop3.p={snn.layers['drop3'].p}")
+    # Dropout (NetBuilder đã set p=0.2; log lại cho chắc)
+    log.info("Dropout p: " + ", ".join(
+        f"{n}.p={snn.layers[n].p}" for n in snn.layers if "drop" in n))
 
     # Change 2: Surrogate gradient slope 15 → 25
     for layer in snn.layers.values():
@@ -595,6 +599,8 @@ if __name__ == '__main__':
         log.info(f"Load checkpoint {MODEL_PATH}")
         snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
     else:
+        log.warning(f"KHÔNG thấy {MODEL_PATH} → sẽ TRAIN Stage 1+2 (trên CPU có thể chạy rất lâu). "
+                    f"Muốn dùng checkpoint Colab 2-layer: đặt MODEL_PATH đúng rồi chạy lại.")
         log.info("Stage 1+2: Dense + Adaptive Sparsity")
 
         # Change 9: Tune LR schedule
@@ -817,7 +823,7 @@ if __name__ == '__main__':
     # Lưu kết quả của grid search vào dataframe (opt.results đã có)
     df = pd.DataFrame(opt.results)
     generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
-                    uniform_config, n_inputs, [n_hidden_0, n_hidden_1, n_output], n_output, opt, RESULTS_DIR, log_path)
+                    uniform_config, NET_LAYERS, n_inputs, opt, RESULTS_DIR, log_path)
 
     # ===== VHDL =====
     log.info("Generating VHDL")
