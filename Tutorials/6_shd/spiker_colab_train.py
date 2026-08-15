@@ -183,6 +183,10 @@ class Snn2(nn.Module):
                     learn_threshold=net_dict[key]["learn_threshold"],
                     reset_mechanism=net_dict[key]["reset_mechanism"],
                     spike_grad=grad)
+                # ⚠️ Override recurrent Linear: bias=False để khớp VHDL
+                # (mặc định snn.RLeaky tạo nn.Linear với bias=True)
+                rec_in = net_dict[key]["n_neurons"]
+                self.layers[m + idx].recurrent = nn.Linear(rec_in, rec_in, bias=False)
             else:
                 raise ValueError(f"chưa hỗ trợ neuron_model={m}")
             first = False

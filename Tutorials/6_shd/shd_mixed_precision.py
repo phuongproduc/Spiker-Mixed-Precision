@@ -597,7 +597,20 @@ if __name__ == '__main__':
     final_lr = 5e-5
     if os.path.exists(MODEL_PATH):
         log.info(f"Load checkpoint {MODEL_PATH}")
-        snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
+        ckpt = torch.load(MODEL_PATH, map_location="cpu")
+        # Xử lý tương thích checkpoint cũ (có recurrent.bias) với net_builder mới (bias=False)
+        ckpt_keys = set(ckpt.keys())
+        model_keys = set(s for n, _ in snn.named_parameters())
+        extra = ckpt_keys - model_keys
+        if extra:
+            for k in extra:
+                log.warning(f"  Bỏ qua key không khớp (checkpoint cũ): {k}")
+            ckpt = {k: v for k, v in ckpt.items() if k in model_keys}
+        missing = model_keys - ckpt_keys
+        if missing:
+            for k in missing:
+                log.warning(f"  Key còn thiếu trong checkpoint: {k} (sẽ dùng init)")
+        snn.load_state_dict(ckpt, strict=False)
     else:
         log.warning(f"KHÔNG thấy {MODEL_PATH} → sẽ TRAIN Stage 1+2 (trên CPU có thể chạy rất lâu). "
                     f"Muốn dùng checkpoint Colab 2-layer: đặt MODEL_PATH đúng rồi chạy lại.")

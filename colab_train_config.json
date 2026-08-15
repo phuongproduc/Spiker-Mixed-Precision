@@ -23,5 +23,7 @@
       "learn_threshold": true,
       "reset_mechanism": "none"
     }
-  }
+  },
+  "folded_threshold": 0.704166096297955,
+  "folded_beta": 0.9134907126426697
 }
