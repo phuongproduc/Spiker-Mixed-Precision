@@ -32,6 +32,14 @@ from spikerplus.net_builder        import NetBuilder
 from spikerplus.trainer            import Trainer
 from spikerplus.optimizer          import Optimizer, QuantSNN
 from spikerplus.vhdl_generator     import VhdlGenerator
+
+# Phát hiện device (GPU/CPU)
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(f"[device] {device}  (cuda={torch.cuda.is_available()})")
+if torch.cuda.is_available():
+    print(f"  Device name: {torch.cuda.get_device_name(0)}")
+if torch.cuda.is_available():
+    print(f"  Device memory: {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB")
 from spikerplus.vhdl               import write_vhdl
 
 # ============================================================================
@@ -40,6 +48,9 @@ from spikerplus.vhdl               import write_vhdl
 DATA_DIR    = "SHD/data"
 BATCH_SIZE  = 64
 NUM_STEPS   = 200
+
+# PIN_MEMORY cho GPU
+pin_memory = torch.cuda.is_available()
 # ===== Preset mạng (2 lớp — checkpoint Colab 2-layer) =====
 # Muốn quay lại mạng 3 lớp v2: thêm layer thứ 3 vào danh sách này.
 NET_LAYERS = [
