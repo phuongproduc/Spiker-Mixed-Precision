@@ -90,6 +90,14 @@ class LIFneuron(VHDLblock):
             self.entity.port.add(name="rec_weight", direction="in",
                                  port_type="signed(neuron_bit_width-1 downto 0)")
 
+        # rec_bias
+        if self.w_exc_bw < self.bitwidth:
+            self.entity.port.add(name="rec_bias", direction="in",
+                                 port_type="signed(exc_weights_bit_width-1 downto 0)")
+        else:
+            self.entity.port.add(name="rec_bias", direction="in",
+                                 port_type="signed(neuron_bit_width-1 downto 0)")
+
         # Controls
         self.entity.port.add(name="clk", direction="in", port_type="std_logic")
         self.entity.port.add(name="rst_n", direction="in", port_type="std_logic")

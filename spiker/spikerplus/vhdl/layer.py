@@ -22,6 +22,7 @@ class Layer(VHDLblock):
     def __init__(self, label = "", w_exc = np.array([[0.2, 0.3]]),
              w_inh = np.array([[-0.1, -0.2]]),
              w_rec = None,
+             w_rec_bias = None,
              v_th = np.array([8]),
              v_reset = np.array([2]), bitwidth = 16, fp_decimals = 0,
              w_inh_bw = 5, w_exc_bw = 5, shift = 10, reset = "fixed",
@@ -35,6 +36,7 @@ class Layer(VHDLblock):
         self.n_exc_inputs   = w_exc.shape[1]
         self.n_inh_inputs   = w_inh.shape[1] if w_inh is not None else 0
         self.n_rec_inputs   = w_rec.shape[1] if w_rec is not None else 0
+        self.n_rec_bias     = w_rec_bias.shape[0] if w_rec_bias is not None else 0
 
         self.name = "layer_" + str(self.n_neurons) + "_neurons_" + \
             str(self.n_exc_inputs) + "_inputs"
@@ -52,6 +54,7 @@ class Layer(VHDLblock):
         self.w_exc      = w_exc
         self.w_inh      = w_inh
         self.w_rec      = w_rec
+        self.w_rec_bias   = w_rec_bias
         self.v_th       = fixed_point_array(v_th, bitwidth, fp_decimals)
 
         self.functional     = functional
@@ -103,6 +106,17 @@ class Layer(VHDLblock):
         else:
             self.rec_mem = None
 
+        if w_rec_bias is not None:
+            self.rec_bias_mem = Rom(
+                init_array  = w_rec_bias,
+                bitwidth    = w_exc_bw,
+                fp_decimals = fp_decimals,
+                name_term   = "_rec_bias" + label,
+                functional  = self.functional
+            )
+        else:
+            self.rec_bias_mem = None
+
         self.addr_converter_exc = AddrConverter(bitwidth=self.exc_cnt_bitwidth)
         self.addr_converter_inh = AddrConverter(bitwidth=self.inh_cnt_bitwidth)
         self.addr_converter_rec = AddrConverter(bitwidth=self.rec_cnt_bitwidth)
@@ -118,6 +132,8 @@ class Layer(VHDLblock):
         if self.rec_mem is not None:
             self.components.append(self.rec_mem)
             self.components.append(self.addr_converter_rec)
+        if self.rec_bias_mem is not None:
+            self.components.append(self.rec_bias_mem)
 
         super().__init__(entity_name = self.name)
         self.vhdl(debug = debug, debug_list = debug_list)
@@ -257,6 +273,8 @@ class Layer(VHDLblock):
             self.architecture.component.add(self.inh_mem)
         if self.rec_mem is not None:
             self.architecture.component.add(self.rec_mem)
+        if self.rec_bias_mem is not None:
+            self.architecture.component.add(self.rec_bias_mem)
         self.architecture.component.add(self.addr_converter_exc)
         if self.n_inh_inputs > 0:
             self.architecture.component.add(self.addr_converter_inh)
@@ -313,6 +331,7 @@ class Layer(VHDLblock):
             exc_weight_name = "exc_weight_" + hex_index
             inh_weight_name = "inh_weight_" + hex_index if self.n_inh_inputs > 0 else None
             rec_weight_name = "rec_weight_" + hex_index if self.n_rec_inputs > 0 else None
+            rec_bias_weight_name = "rec_bias_weight_" + hex_index if self.w_rec_bias is not None else None
             v_th_name = "v_th_" + hex_index
             neuron_ready_name = "neuron_ready_" + hex_index
 
@@ -348,6 +367,10 @@ class Layer(VHDLblock):
                 self.architecture.instances[neuron_name].p_map.add("rec_weight", "signed(" + rec_weight_name + ")")
             else:
                 self.architecture.instances[neuron_name].p_map.add("rec_weight", "to_signed(0, neuron_bit_width)")
+            if self.w_rec_bias is not None:
+                self.architecture.instances[neuron_name].p_map.add("rec_bias", "signed(" + rec_bias_weight_name + ")")
+            else:
+                self.architecture.instances[neuron_name].p_map.add("rec_bias", "to_signed(0, neuron_bit_width)")
             self.architecture.instances[neuron_name].p_map.add("v_th", v_th_name)
             if self.lif_neuron.reset == "fixed":
                 self.architecture.instances[neuron_name].p_map.add("v_reset", "v_reset_" + hex_index)
@@ -415,6 +438,19 @@ class Layer(VHDLblock):
             self.architecture.instances["rec_addr_conv"].generic_map()
             self.architecture.instances["rec_addr_conv"].g_map.add("N", "rec_cnt_bitwidth")
             self.architecture.instances["rec_addr_conv"].port_map()
+        # Recurrent bias memory
+        if self.rec_bias_mem is not None:
+            self.architecture.instances.add(self.rec_bias_mem, "rec_bias_mem")
+            self.architecture.instances["rec_bias_mem"].generic_map()
+            self.architecture.instances["rec_bias_mem"].port_map()
+            self.architecture.instances["rec_bias_mem"].p_map.add("addra", "rec_bias_addr")
+            self.architecture.instances["rec_bias_mem"].p_map.add("clka", "clk")
+            for i in range(self.n_neurons):
+                hex_index = int_to_hex(i, hex_width)
+                rec_bias_name = "rec_bias_weight_" + hex_index
+                dout_name = "dout_" + hex_index
+                self.architecture.instances["rec_bias_mem"].p_map.add(dout_name, rec_bias_name)
+
             self.architecture.instances["rec_addr_conv"].p_map.add("addr_in", "rec_cnt")
             self.architecture.instances["rec_addr_conv"].p_map.add("addr_out", "rec_addr")
 

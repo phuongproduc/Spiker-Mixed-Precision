@@ -86,6 +86,13 @@ class VhdlGenerator:
         else:
             rec_w_int = None
 
+        # Recurrent bias (nếu có)
+        fb_bias_float = self.extract_fb_bias(layer)
+        if fb_bias_float is not None and fb_bias_float.size > 0:
+            rec_bias_int = fixed_point_array(fb_bias_float, weights_bw, fp_dec, conv_type="signed")
+        else:
+            rec_bias_int = None
+
         beta_shift = self.extract_beta(layer)
         reset      = self.extract_reset(layer)
 
@@ -94,6 +101,7 @@ class VhdlGenerator:
             w_exc       = ff_w_int,
             w_inh       = None,        # không dùng inh
             w_rec       = rec_w_int,         # truyền recurrent vào đây
+            w_rec_bias  = rec_bias_int,    # truyền recurrent bias vào đây
             v_th        = th_int,
             bitwidth    = neurons_bw,
             fp_decimals = fp_dec,
@@ -132,6 +140,13 @@ class VhdlGenerator:
             return self.net.layers[layer].weight.data.cpu().numpy()
         elif hasattr(self.net.layers[layer], "recurrent") and hasattr(self.net.layers[layer].recurrent, "weight"):
             return self.net.layers[layer].recurrent.weight.data.cpu().numpy()
+        else:
+            return None
+
+    def extract_fb_bias(self, layer):
+        """Extract recurrent bias from layer if present."""
+        if hasattr(self.net.layers[layer], "recurrent") and hasattr(self.net.layers[layer].recurrent, "bias"):
+            return self.net.layers[layer].recurrent.bias.data.cpu().numpy()
         else:
             return None
 

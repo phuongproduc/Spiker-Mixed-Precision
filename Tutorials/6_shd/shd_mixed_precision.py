@@ -50,7 +50,7 @@ NET_LAYERS = [
      "threshold": 0.4595, "learn_threshold": True, "reset_mechanism": "none"},
 ]
 
-MODEL_PATH  = "snn_shd_8705.pt"  # checkpoint Colab; có thể trỏ sang snn_shd_8705.pt
+MODEL_PATH  = "snn_2layer_colab_folded.pt"  # checkpoint Colab; có thể trỏ sang snn_shd_8705.pt
 RESULTS_DIR = "results_2layer"
 VHDL_OUT_DIR = os.path.join(RESULTS_DIR, "SpikerSHD_2layer")
 DEMO_MODE   = True
@@ -600,7 +600,7 @@ if __name__ == '__main__':
         ckpt = torch.load(MODEL_PATH, map_location="cpu")
         # Xử lý tương thích checkpoint cũ (có recurrent.bias) với net_builder mới (bias=False)
         ckpt_keys = set(ckpt.keys())
-        model_keys = set(s for n, _ in snn.named_parameters())
+        model_keys = set(name for name, _ in snn.named_parameters())
         extra = ckpt_keys - model_keys
         if extra:
             for k in extra:

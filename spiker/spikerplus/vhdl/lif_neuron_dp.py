@@ -71,6 +71,8 @@ class LIFneuronDP(VHDLblock):
 
         # rec_weight (mới)
         self.entity.port.add(name="rec_weight", direction="in", port_type="signed(rec_weights_bit_width-1 downto 0)")
+        # rec_bias
+        self.entity.port.add(name="rec_bias", direction="in", port_type="signed(rec_weights_bit_width-1 downto 0)")
 
         # Controls
         self.entity.port.add(name="clk", direction="in", port_type="std_logic")
@@ -146,7 +148,7 @@ class LIFneuronDP(VHDLblock):
                 line_end=";\n"
             )
             self.architecture.bodyCodeHeader.add(
-                "in3_signal_rec(exc_weights_bit_width-1 downto 0) <= rec_weight",
+                "in3_signal_rec(exc_weights_bit_width-1 downto 0) <= rec_weight + rec_bias",
                 line_end=";\n"
             )
             self.architecture.instances["update_mux"].p_map.add("in3", "in3_signal_rec")
