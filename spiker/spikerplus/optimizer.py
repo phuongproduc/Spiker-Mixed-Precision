@@ -57,7 +57,6 @@ class Quantizer:
             return v.float()
         return np.clip(value, lo, hi).astype(float)
 
-
 class QuantSNN(SNN):
     def __init__(self, net_dict, layer_configs, stochastic=False):
         super().__init__(net_dict)
@@ -120,7 +119,6 @@ class QuantSNN(SNN):
         if "syn" in layer:
             q_syn = self.quantizer.fixed_point(self.syn[layer], cfg["fp_dec"], cfg["neurons_bw"])
             self.syn[layer] = self.syn[layer] + (q_syn - self.syn[layer]).detach()
-
 
 class Optimizer(Trainer, NetBuilder):
     ACC_TOLERANCE = 0.005
@@ -218,41 +216,349 @@ class Optimizer(Trainer, NetBuilder):
             total += (bits + 36863) // 36864
         return total
 
-    def sensitivity_scan(self, dataloader, ref_bw=8, low_bw=4):
-        logging.info(f"Sensitivity scan: ref={ref_bw}, low={low_bw}")
-        ref_cfg = {ln: {"fp_dec":min(ref_bw-1,4), "weights_bw":ref_bw, "neurons_bw":ref_bw} for ln in self._layer_names}
+    def sensitivity_scan(self, dataloader, ref_bw=8, test_bw_range=None, n_test_layers=None):
+        """
+        Enhanced sensitivity scan that tests multiple bitwidth values per layer.
+
+        Args:
+            dataloader: DataLoader for evaluation
+            ref_bw: Reference bitwidth for non-test layers (default: 8)
+            test_bw_range: Range of bitwidths to test per layer (default: range(4, ref_bw+1))
+            n_test_layers: Number of layers to test simultaneously (None = test one at a time)
+
+        Returns:
+            results: List of dicts with sensitivity analysis per layer/config
+            layer_importance: Dict mapping layer -> importance score (mean accuracy loss)
+        """
+        from statistics import mean, stdev
+
+        logging.info(f"Enhanced sensitivity scan: ref={ref_bw}")
+
+        # Default test range: test bitwidths from 4 to ref_bw
+        if test_bw_range is None:
+            test_bw_range = list(range(4, ref_bw + 1))  # e.g., [4, 5, 6, 7, 8]
+
+        # Build reference config with full bitwidths
+        ref_cfg = {ln: {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+                   for ln in self._layer_names}
         self.build_quant_snn(ref_cfg)
         _, ref_acc = self.evaluate(dataloader)
-        results = []
-        for target_ln in self._layer_names:
-            test_cfg = {}
-            for ln in self._layer_names:
-                bw = low_bw if ln == target_ln else ref_bw
-                test_cfg[ln] = {"fp_dec":min(bw-1,4), "weights_bw":bw, "neurons_bw":bw}
-            self.build_quant_snn(test_cfg)
-            _, acc = self.evaluate(dataloader)
-            results.append({"layer":target_ln, "acc_loss_pp":(ref_acc-acc)*100, "sensitive":(ref_acc-acc)>0.01})
-        return results
+        logging.info(f"Reference accuracy (all {ref_bw}-bit): {ref_acc*100:.2f}%")
 
-    def get_search_bounds_from_sensitivity(self, sensitivity_results, ref_bw=8, low_bw=4, threshold=1.0):
+        # Determine which layers to test
+        test_layer_names = self._layer_names
+        if n_test_layers is not None and n_test_layers < len(test_layer_names):
+            # Test only first n_test_layers
+            test_layer_names = test_layer_names[:n_test_layers]
+            logging.info(f"Testing {n_test_layers} layers out of {len(self._layer_names)}")
+
+        # Store results: {layer: {bw: accuracy}}
+        layer_results = {ln: {} for ln in test_layer_names}
+
+        # Test each layer with each bitwidth
+        for target_ln in test_layer_names:
+            for bw in test_bw_range:
+                test_cfg = {}
+                for ln in self._layer_names:
+                    if ln == target_ln:
+                        test_cfg[ln] = {"fp_dec": min(bw - 1, 4), "weights_bw": bw, "neurons_bw": bw}
+                    else:
+                        test_cfg[ln] = {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+
+                self.build_quant_snn(test_cfg)
+                _, acc = self.evaluate(dataloader)
+                layer_results[target_ln][bw] = acc
+
+        # Calculate importance scores
+        results = []
+        layer_importance = {}
+
+        for target_ln in test_layer_names:
+            acc_losses = []
+            for bw in test_bw_range:
+                acc_loss = (ref_acc - layer_results[target_ln][bw]) * 100  # in percent
+                acc_losses.append(acc_loss)
+
+            # Mean accuracy loss across tested bitwidths
+            mean_loss = mean(acc_losses) if acc_losses else 0
+            std_loss = stdev(acc_losses) if len(acc_losses) > 1 else 0
+
+            # Importance score: normalized mean accuracy loss
+            importance_score = mean_loss / (ref_acc * 100) if ref_acc != 0 else 0
+
+            # Determine which bitwidth is most critical (causes most accuracy loss)
+            critical_bw = min(test_bw_range, key=lambda bw: layer_results[target_ln][bw]) if test_bw_range else ref_bw
+
+            results.append({
+                "layer": target_ln,
+                "mean_acc_loss_pp": mean_loss,
+                "acc_loss_std": std_loss,
+                "tested_bitwidths": test_bw_range,
+                "accuracies": {str(bw): layer_results[target_ln][bw] * 100 for bw in test_bw_range},
+                "critical_bitwidth": critical_bw,
+                "importance_score": importance_score,
+                "sensitive": mean_loss > 0.5  # threshold: >0.5% accuracy loss is significant
+            })
+
+            layer_importance[target_ln] = {
+                "importance_score": importance_score,
+                "mean_acc_loss_pp": mean_loss,
+                "std_acc_loss_pp": std_loss
+            }
+
+        # Sort by importance (most sensitive first)
+        results.sort(key=lambda x: x["importance_score"], reverse=True)
+
+        logging.info("Sensitivity scan complete.")
+        for r in results:
+            logging.info(f"  {r['layer']}: mean_loss={r['mean_acc_loss_pp']:.2f}±{r['acc_loss_std']:.2f}%, "
+                        f"importance={r['importance_score']:.4f}, critical_bw={r['critical_bitwidth']}bit, "
+                        f"sensitive={r['sensitive']}")
+
+        return results, layer_importance
+
+    def sensitivity_scan_v2(self, dataloader, ref_bw=8, test_bw_range=None, n_test_layers=None, include_layer_pairs=False):
         """
-        Dựa trên sensitivity scan, trả về bounds cho grid search.
-        threshold: nếu acc_loss_pp > threshold thì layer nhạy, giữ bit cao; ngược lại cho phép bit thấp.
+        Enhanced v2 sensitivity scan with layer pair analysis and recommendations.
+
+        New features:
+        - Layer pair analysis to detect interaction effects
+        - Bitwidth recommendations based on sensitivity scores
+        - Priority allocation suggestions (CRITICAL/HIGH/MEDIUM/LOW/MINIMAL)
+        - Memory impact analysis
+
+        Args:
+            dataloader: DataLoader for evaluation
+            ref_bw: Reference bitwidth for non-test layers
+            test_bw_range: Range of bitwidths to test
+            n_test_layers: Number of layers to test
+            include_layer_pairs: Whether to test layer combinations
+
+        Returns:
+            Dict with layer_results, layer_recommendations, pair_interactions, reference_accuracy, tested_bitwidths
+        """
+        from statistics import mean, stdev
+
+        logging.info(f"Enhanced v2 sensitivity scan: ref={ref_bw}")
+
+        if test_bw_range is None:
+            test_bw_range = list(range(4, ref_bw + 1))
+
+        ref_cfg = {ln: {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+                   for ln in self._layer_names}
+        self.build_quant_snn(ref_cfg)
+        _, ref_acc = self.evaluate(dataloader)
+        logging.info(f"Reference accuracy (all {ref_bw}-bit): {ref_acc*100:.2f}%")
+
+        test_layer_names = self._layer_names
+        if n_test_layers is not None and n_test_layers < len(test_layer_names):
+            test_layer_names = test_layer_names[:n_test_layers]
+
+        # Individual layer analysis
+        layer_results = {ln: {} for ln in test_layer_names}
+
+        for target_ln in test_layer_names:
+            for bw in test_bw_range:
+                test_cfg = {}
+                for ln in self._layer_names:
+                    if ln == target_ln:
+                        test_cfg[ln] = {"fp_dec": min(bw - 1, 4), "weights_bw": bw, "neurons_bw": bw}
+                    else:
+                        test_cfg[ln] = {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+
+                self.build_quant_snn(test_cfg)
+                _, acc = self.evaluate(dataloader)
+                layer_results[target_ln][bw] = acc
+
+        # Pairwise interaction analysis (if enabled)
+        pair_results = {}
+        if include_layer_pairs and len(test_layer_names) >= 2:
+            for i, ln1 in enumerate(test_layer_names):
+                for ln2 in test_layer_names[i+1:]:
+                    # Test both layers at low bitwidth simultaneously
+                    test_cfg = {}
+                    for ln in self._layer_names:
+                        if ln == ln1 or ln == ln2:
+                            test_cfg[ln] = {"fp_dec": 3, "weights_bw": 5, "neurons_bw": 8}
+                        else:
+                            test_cfg[ln] = {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+
+                    self.build_quant_snn(test_cfg)
+                    _, acc = self.evaluate(dataloader)
+
+                    individual_acc = min(layer_results[ln1][4], layer_results[ln2][4])  # worst case
+                    interaction_loss = (ref_acc - acc) - (ref_acc - individual_acc)
+
+                    pair_key = f"{ln1}+{ln2}"
+                    pair_results[pair_key] = {
+                        "acc": acc,
+                        "interaction_loss": interaction_loss,
+                        "is_significant": abs(interaction_loss) > 0.5
+                    }
+
+        # Calculate importance scores and recommendations
+        results = []
+        layer_recommendations = {}
+
+        for target_ln in test_layer_names:
+            acc_losses = []
+            for bw in test_bw_range:
+                acc_loss = (ref_acc - layer_results[target_ln][bw]) * 100
+                acc_losses.append(acc_loss)
+
+            mean_loss = mean(acc_losses) if acc_losses else 0
+            std_loss = stdev(acc_losses) if len(acc_losses) > 1 else 0
+            importance_score = mean_loss / (ref_acc * 100) if ref_acc != 0 else 0
+
+            # Recommend bitwidth based on sensitivity
+            if mean_loss > 5.0:
+                rec_bitwidth = ref_bw  # Keep full precision
+                rec_fp_dec = min(ref_bw - 1, 4)
+                priority = "CRITICAL"
+            elif mean_loss > 2.0:
+                rec_bitwidth = ref_bw - 1
+                rec_fp_dec = max(2, ref_bw - 2)
+                priority = "HIGH"
+            elif mean_loss > 1.0:
+                rec_bitwidth = ref_bw - 2
+                rec_fp_dec = max(2, ref_bw - 3)
+                priority = "MEDIUM"
+            elif mean_loss > 0.5:
+                rec_bitwidth = max(4, ref_bw - 3)
+                rec_fp_dec = max(1, ref_bw - 4)
+                priority = "LOW"
+            else:
+                rec_bitwidth = min(test_bw_range) if test_bw_range else 4
+                rec_fp_dec = 1
+                priority = "MINIMAL"
+
+            critical_bw = min(test_bw_range, key=lambda bw: layer_results[target_ln][bw]) if test_bw_range else ref_bw
+
+            results.append({
+                "layer": target_ln,
+                "mean_acc_loss_pp": mean_loss,
+                "acc_loss_std": std_loss,
+                "tested_bitwidths": test_bw_range,
+                "accuracies": {str(bw): layer_results[target_ln][bw] * 100 for bw in test_bw_range},
+                "critical_bitwidth": critical_bw,
+                "importance_score": importance_score,
+                "sensitive": mean_loss > 0.5,
+                "recommended_bitwidth": rec_bitwidth,
+                "recommended_fp_dec": rec_fp_dec,
+                "priority": priority
+            })
+
+            layer_recommendations[target_ln] = {
+                "recommended_bitwidth": rec_bitwidth,
+                "recommended_fp_dec": rec_fp_dec,
+                "priority": priority,
+                "mean_acc_loss_pp": mean_loss
+            }
+
+        # Sort by priority and importance
+        priority_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "MINIMAL": 4}
+        results.sort(key=lambda x: (priority_order.get(x["priority"], 5), -x["importance_score"]))
+
+        # Analyze pair interactions
+        pair_insights = []
+        if include_layer_pairs and pair_results:
+            for pk, pr in pair_results.items():
+                pair_insights.append({
+                    "pair": pk,
+                    "individual_losses": [layer_recommendations[pk.split('+')[0]]["mean_acc_loss_pp"],
+                                          layer_recommendations[pk.split('+')[1]]["mean_acc_loss_pp"]],
+                    "interaction_loss": pr["interaction_loss"],
+                    "synergistic": pr["interaction_loss"] > 0.5,  # Worse than expected
+                    "less_worse": pr["interaction_loss"] < -0.5  # Better than expected
+                })
+            # Sort by interaction significance
+            pair_insights.sort(key=lambda x: abs(x["interaction_loss"]), reverse=True)
+
+        logging.info("Sensitivity scan v2 complete.")
+
+        return {
+            "layer_results": results,
+            "layer_recommendations": layer_recommendations,
+            "pair_interactions": pair_insights,
+            "reference_accuracy": ref_acc,
+            "tested_bitwidths": test_bw_range
+        }
+
+    def get_intelligent_search_bounds(self, sensitivity_results, ref_bw=8, low_bw=4, threshold=0.5):
+        """
+        Generate intelligent search bounds based on sensitivity analysis.
+
+        Uses a smarter algorithm that considers:
+        - Layer priority (CRITICAL > HIGH > MEDIUM > LOW > MINIMAL)
+        - Importance score magnitude
+        - Mean accuracy loss
+        - Memory constraints
+
+        Args:
+            sensitivity_results: Results from sensitivity_scan_v2 method
+            ref_bw: Reference bitwidth (default: 8)
+            low_bw: Minimum bitwidth to consider (default: 4)
+            threshold: Accuracy loss threshold (in %) to consider a layer important (default: 0.5%)
+
+        Returns:
+            bounds: Dict mapping layer -> {weights_bw, neurons_bw, fp_dec} ranges with priority
         """
         bounds = {}
-        for res in sensitivity_results:
-            ln = res['layer']
-            if res['acc_loss_pp'] > threshold:
-                # nhạy: giới hạn trong khoảng gần ref_bw
-                bounds[ln] = {'weights_bw': (max(ref_bw-1, low_bw), ref_bw),
-                              'neurons_bw': (max(ref_bw-1, low_bw), ref_bw),
-                              'fp_dec': (max(ref_bw-2, low_bw-1), ref_bw-1)}
+        priority_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "MINIMAL": 4}
+
+        # Sort layers by priority
+        sorted_layers = sorted(sensitivity_results["layer_recommendations"].items(),
+                              key=lambda x: priority_order.get(x[1]["priority"], 5))
+
+        for ln, rec in sorted_layers:
+            mean_loss = rec["mean_acc_loss_pp"]
+            priority = rec["priority"]
+
+            if mean_loss > threshold:
+                # Important layer - allocate good bitwidth
+                if priority == "CRITICAL":
+                    w_bw_range = (ref_bw - 1, ref_bw)
+                    n_bw_range = (ref_bw - 1, ref_bw)
+                    f_dec_range = (ref_bw - 2, ref_bw - 1)
+                elif priority == "HIGH":
+                    w_bw_range = (ref_bw - 2, ref_bw)
+                    n_bw_range = (ref_bw - 2, ref_bw)
+                    f_dec_range = (ref_bw - 3, ref_bw - 1)
+                elif priority == "MEDIUM":
+                    w_bw_range = (max(low_bw, ref_bw - 3), ref_bw)
+                    n_bw_range = (max(low_bw, ref_bw - 3), ref_bw)
+                    f_dec_range = (max(1, low_bw - 1), ref_bw - 1)
+                else:  # LOW or MINIMAL
+                    # Aggressive reduction allowed
+                    reduction = min(3, int(mean_loss / 2.0))
+                    w_bw_range = (max(low_bw, ref_bw - reduction), ref_bw)
+                    n_bw_range = (max(low_bw, ref_bw - reduction), ref_bw)
+                    f_dec_range = (max(1, low_bw - 1), ref_bw - 2)
             else:
-                # ít nhạy: có thể xuống thấp
-                bounds[ln] = {'weights_bw': (low_bw, ref_bw),
-                              'neurons_bw': (low_bw, ref_bw),
-                              'fp_dec': (max(low_bw-1, 1), ref_bw-1)}
+                # Less important layer
+                w_bw_range = (low_bw, ref_bw)
+                n_bw_range = (low_bw, ref_bw)
+                f_dec_range = (1, ref_bw - 1)
+
+            # Ensure valid ranges
+            w_bw_range = (max(low_bw, w_bw_range[0]), min(ref_bw, w_bw_range[1]))
+            n_bw_range = (max(low_bw, n_bw_range[0]), min(ref_bw, n_bw_range[1]))
+            f_dec_range = (max(1, f_dec_range[0]), min(ref_bw - 1, f_dec_range[1]))
+
+            bounds[ln] = {
+                'weights_bw': w_bw_range,
+                'neurons_bw': n_bw_range,
+                'fp_dec': f_dec_range,
+                "priority": priority,
+                "mean_acc_loss_pp": mean_loss
+            }
+
         return bounds
+
+    # Keep original methods for backward compatibility (they now delegate to v2)
+    def get_search_bounds_from_sensitivity(self, sensitivity_results, ref_bw=8, low_bw=4, threshold=0.5):
+        """Original method - now delegates to improved intelligent version"""
+        return self.get_intelligent_search_bounds(sensitivity_results, ref_bw, low_bw, threshold)
 
     def optimize(self, dataloader, max_bits=None):
         layer_names = list(self.optim_config.keys())

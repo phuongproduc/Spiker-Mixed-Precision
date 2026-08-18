@@ -36,7 +36,7 @@ DEMO_MODE     = True   # True=range hẹp; False=full search
 # ============================================================================
 
 def generate_report(df, best_config, acc_float, acc_uniform, acc_mixed,
-                    uniform_config, n_in, n_h, n_out, optimizer = opt, results_dir, log_path):
+                    uniform_config, n_in, n_out, results_dir, log_path, optimizer = opt):
     import numpy as np
     import matplotlib
     matplotlib.use("Agg")

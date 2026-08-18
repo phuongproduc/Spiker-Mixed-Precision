@@ -61,7 +61,7 @@ NET_LAYERS = [
      "threshold": 0.4595, "learn_threshold": True, "reset_mechanism": "none"},
 ]
 
-MODEL_PATH  = "snn_2layer_colab_folded.pt"  # checkpoint Colab; có thể trỏ sang snn_shd_8705.pt
+MODEL_PATH  = "snn_2layer_colab.pt"  # checkpoint Colab; có thể trỏ sang snn_shd_8705.pt
 RESULTS_DIR = "results_2layer"
 VHDL_OUT_DIR = os.path.join(RESULTS_DIR, "SpikerSHD_2layer")
 DEMO_MODE   = True
@@ -715,13 +715,13 @@ if __name__ == '__main__':
     # ===== Stage 3: Sensitivity analysis =====
     log.info("=== Sensitivity analysis ===")
     temp_opt = Optimizer(snn, net_dict, {}, device=DEVICE)
-    sens_results = temp_opt.sensitivity_scan(test_loader, ref_bw=8, low_bw=4)
-    for r in sens_results:
-        log.info(f"  {r['layer']}: loss={r['acc_loss_pp']:.2f}pp, sensitive={r['sensitive']}")
+    sens_results = temp_opt.sensitivity_scan_v2(test_loader, ref_bw=8, test_bw_range=range(4, 9), include_layer_pairs=True)
+    for r in sens_results["layer_results"]:
+        log.info(f"  {r['layer']}: loss={r['mean_acc_loss_pp']:.2f}pp, sensitive={r['sensitive']}")
 
     # ===== Stage 4: Grid Search với bounds thu hẹp =====
     log.info("=== Grid Search (thu hẹp) ===")
-    bounds = temp_opt.get_search_bounds_from_sensitivity(sens_results, ref_bw=8, low_bw=4, threshold=1.0)
+    bounds = temp_opt.get_search_bounds_from_sensitivity(sens_results, ref_bw=8, low_bw=4, threshold=0.5)
     optim_config = {}
     for ln, b in bounds.items():
         optim_config[ln] = {
