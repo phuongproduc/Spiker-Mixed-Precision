@@ -714,6 +714,20 @@ if __name__ == '__main__':
 
     # ===== Stage 3: Sensitivity analysis =====
     log.info("=== Sensitivity analysis ===")
+
+    # Diagnostic: phân bố trọng số vs resolution fp_dec (tránh fp_dec quá thô
+    # xóa sạch ~90% trọng số — trọng số SHD rất nhỏ, std~0.02)
+    log.info("--- Weight distribution diagnostics ---")
+    for name, p in snn.named_parameters():
+        if "weight" in name or "bias" in name:
+            t = p.detach().float()
+            abs_t = t.abs()
+            frac_fp4 = (abs_t < 0.0625 / 2).float().mean().item() * 100   # res fp_dec=4
+            frac_fp6 = (abs_t < 0.015625 / 2).float().mean().item() * 100  # res fp_dec=6
+            log.info(f"  {name}: min={t.min().item():.5f} max={t.max().item():.5f} "
+                     f"std={t.std().item():.5f} | %<res/2(fp4): {frac_fp4:.1f}% "
+                     f"%<res/2(fp6): {frac_fp6:.1f}%")
+
     temp_opt = Optimizer(snn, net_dict, {}, device=DEVICE)
     sens_results = temp_opt.sensitivity_scan_v2(test_loader, ref_bw=8, test_bw_range=range(4, 9), include_layer_pairs=True)
     for r in sens_results["layer_results"]:
@@ -729,16 +743,17 @@ if __name__ == '__main__':
             "neurons_bw": {"min": b['neurons_bw'][0], "max": b['neurons_bw'][1]},
             "fp_dec": {"min": b['fp_dec'][0], "max": b['fp_dec'][1]}
         }
-    # Nếu DEMO_MODE, thu hẹp hơn nữa
+    # Nếu DEMO_MODE, thu hẹp hơn nữa (fp_dec cap 10 thay vì 6 — trọng số cần
+    # resolution cao; cap 6 cũ xóa ~50% trọng số)
     if DEMO_MODE:
         for ln in optim_config:
-            optim_config[ln]["weights_bw"]["max"] = min(optim_config[ln]["weights_bw"]["max"], 8)
-            optim_config[ln]["neurons_bw"]["max"] = min(optim_config[ln]["neurons_bw"]["max"], 8)
-            optim_config[ln]["fp_dec"]["max"] = min(optim_config[ln]["fp_dec"]["max"], 6)
+            optim_config[ln]["weights_bw"]["max"] = min(optim_config[ln]["weights_bw"]["max"], 10)
+            optim_config[ln]["neurons_bw"]["max"] = min(optim_config[ln]["neurons_bw"]["max"], 10)
+            optim_config[ln]["fp_dec"]["max"] = min(optim_config[ln]["fp_dec"]["max"], 9)
     log.info(f"Search bounds: {json.dumps(optim_config, indent=2)}")
 
     opt = Optimizer(snn, net_dict, optim_config, device=DEVICE)
-    results = opt.optimize(test_loader, max_bits=MAX_BITS)
+    results = opt.optimize(test_loader, max_bits=MAX_BITS, max_combos=2048)
     best_config = opt.best_config
     log.info(f"Best config: {json.dumps(best_config, indent=2)}")
 
@@ -747,8 +762,8 @@ if __name__ == '__main__':
     quant_snn = QuantSNN(net_dict, best_config, stochastic=True)
     quant_snn.load_state_dict(snn.state_dict())
 
-    # QAT learning rate
-    qat_lr = max(final_lr * 0.5, 1e-5)  # less aggressive decay
+    # QAT learning rate — tăng lên 1e-4 (trước đây 2.5e-5 quá nhỏ, hội tụ ~0.3%/epoch)
+    qat_lr = 1e-4
     log.info(f"QAT initial lr: {qat_lr:.2e}")
     optimizer_qat = torch.optim.Adam(quant_snn.parameters(), lr=qat_lr, weight_decay=1e-5)
 

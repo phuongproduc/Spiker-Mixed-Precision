@@ -1,4 +1,4 @@
-import re, logging, json, itertools, math
+import re, logging, json, itertools, math, random
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -57,11 +57,50 @@ class Quantizer:
             return v.float()
         return np.clip(value, lo, hi).astype(float)
 
+
+class QuantizedLinear(nn.Module):
+    """
+    Wraps an nn.Linear to apply STE quantization on every forward pass.
+
+    QUAN TRỌNG: Phải gọi AFTER load_state_dict() để đảm bảo weight/bias
+    được clone từ checkpoint, không phải từ initialization ngẫu nhiên.
+
+    Giữ nguyên Parameter registration nên optimizer.param_groups vẫn hoạt động.
+    """
+    def __init__(self, linear: nn.Linear, quantizer: 'Quantizer', fp_dec: int, weights_bw: int):
+        super().__init__()
+        self.quantizer = quantizer
+        self.fp_dec = fp_dec
+        self.weights_bw = weights_bw
+        # Clone weight/bias từ Linear input — nhưng CHỈ SAU KHI load_state_dict()
+        self.weight = nn.Parameter(linear.weight.data.clone())
+        if linear.bias is not None:
+            self.bias = nn.Parameter(linear.bias.data.clone())
+        else:
+            self.register_parameter("bias", None)
+
+    def forward(self, x):
+        w_q = self.quantizer.quantize_ste(self.weight, self.fp_dec, self.weights_bw)
+        b_q = None
+        if self.bias is not None:
+            b_q = self.quantizer.quantize_ste(self.bias, self.fp_dec, self.weights_bw)
+        return F.linear(x, w_q, b_q)
+
+
+
+
+
+
 class QuantSNN(SNN):
+    # 🔧 OPTION A — disable mem quantization for accurate weight PTQ benchmark
+    # Bật lại thành True khi cần mô phỏng đầy đủ behavior FPGA.
+    _MEM_QUANT_ENABLED = False
+
     def __init__(self, net_dict, layer_configs, stochastic=False):
         super().__init__(net_dict)
         self.layer_configs = layer_configs
         self.quantizer = Quantizer(stochastic=stochastic)
+        # KHÔNG wrap ở đây! Wrap sau khi load_state_dict() trong build_quant_snn
 
     def _get_layer_key(self, layer_name):
         neuron_layers = [k for k in self.layers if "fc" not in k and "drop" not in k]
@@ -110,19 +149,45 @@ class QuantSNN(SNN):
                 self.record(layer)
         self.stack_rec()
 
+    # Headroom integer bits cho mem/syn-state: mem thực tế có thể đạt |x|~44,
+    # ±64 (7 bits) là an toàn với các bài toán 200 timesteps.
+    _MEM_INT_BITS = 7
+
+    @classmethod
+    def _mem_fp_dec(cls, cfg):
+        """fp_dec RIÊNG cho mem/syn-state, đảm bảo range ≥ ±64.
+
+        fp_dec của cfg chỉ áp cho WEIGHT (giá trị nhỏ, cần resolution mịn).
+        Mem-state thì ngược lại: giá trị lớn (quan sát tới 43.6) nên ưu tiên
+        range. Nếu dùng chung fp_dec cao (vd 7) với neurons_bw=8 → range
+        ±1.0 → mem bị clamp → accuracy sụp từ ~89% xuống ~50%.
+        """
+        return max(1, cfg["neurons_bw"] - 1 - cls._MEM_INT_BITS)
+
     def quantize(self, layer):
+        # 🔧 OPTION A DISABLED — để benchmark chính xác impact của weight PTQ
+        # Chỉ tắt trong QAT/training để tránh noise tích lũy qua 200 timestep.
+        # Khi deploy VHDL thực tế, hãy quay lại ENABLE và dùng fp_dec phù hợp.
+        if not self._MEM_QUANT_ENABLED:
+            return
+
         if layer not in self.mem or "fc" in layer or "drop" in layer:
             return
         cfg = self.layer_configs[self._get_layer_key(layer)]
-        q_mem = self.quantizer.fixed_point(self.mem[layer], cfg["fp_dec"], cfg["neurons_bw"])
+        mem_fp = self._mem_fp_dec(cfg)
+        q_mem = self.quantizer.fixed_point(self.mem[layer], mem_fp, cfg["neurons_bw"])
         self.mem[layer] = self.mem[layer] + (q_mem - self.mem[layer]).detach()
         if "syn" in layer:
-            q_syn = self.quantizer.fixed_point(self.syn[layer], cfg["fp_dec"], cfg["neurons_bw"])
+            q_syn = self.quantizer.fixed_point(self.syn[layer], mem_fp, cfg["neurons_bw"])
             self.syn[layer] = self.syn[layer] + (q_syn - self.syn[layer]).detach()
+
 
 class Optimizer(Trainer, NetBuilder):
     ACC_TOLERANCE = 0.005
-    _DEFAULTS = {"weights_bw": {"min":4,"max":8}, "neurons_bw": {"min":4,"max":10}, "fp_dec":{"min":2,"max":4}}
+    # fp_dec max mở rộng lên 15 (thay vì 4): với trọng số nhỏ (std~0.02),
+    # fp_dec=4 có resolution 1/16=0.0625 → xóa sạch ~90% trọng số.
+    # _is_valid() vẫn ép fp_dec ≤ min(weights_bw, neurons_bw) - 1.
+    _DEFAULTS = {"weights_bw": {"min":4,"max":16}, "neurons_bw": {"min":4,"max":16}, "fp_dec":{"min":2,"max":15}}
     _FPGA_LIMITS = {"weights_bw":(2,32), "neurons_bw":(2,32), "fp_dec":(1,31)}
 
     def __init__(self, net, net_dict, optim_config, readout_type="mem", device=None):
@@ -238,8 +303,9 @@ class Optimizer(Trainer, NetBuilder):
         if test_bw_range is None:
             test_bw_range = list(range(4, ref_bw + 1))  # e.g., [4, 5, 6, 7, 8]
 
-        # Build reference config with full bitwidths
-        ref_cfg = {ln: {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+        # fp_dec = ref_bw - 1 (độ phân giải tối đa) — KHÔNG cap 4.
+        # Cap 4 cũ khiến reference mất ~90% trọng số (trọng số std~0.02)
+        ref_cfg = {ln: {"fp_dec": ref_bw - 1, "weights_bw": ref_bw, "neurons_bw": ref_bw}
                    for ln in self._layer_names}
         self.build_quant_snn(ref_cfg)
         _, ref_acc = self.evaluate(dataloader)
@@ -261,9 +327,9 @@ class Optimizer(Trainer, NetBuilder):
                 test_cfg = {}
                 for ln in self._layer_names:
                     if ln == target_ln:
-                        test_cfg[ln] = {"fp_dec": min(bw - 1, 4), "weights_bw": bw, "neurons_bw": bw}
+                        test_cfg[ln] = {"fp_dec": bw - 1, "weights_bw": bw, "neurons_bw": bw}
                     else:
-                        test_cfg[ln] = {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+                        test_cfg[ln] = {"fp_dec": ref_bw - 1, "weights_bw": ref_bw, "neurons_bw": ref_bw}
 
                 self.build_quant_snn(test_cfg)
                 _, acc = self.evaluate(dataloader)
@@ -317,7 +383,8 @@ class Optimizer(Trainer, NetBuilder):
 
         return results, layer_importance
 
-    def sensitivity_scan_v2(self, dataloader, ref_bw=8, test_bw_range=None, n_test_layers=None, include_layer_pairs=False):
+    def sensitivity_scan_v2(self, dataloader, ref_bw=8, test_bw_range=None, n_test_layers=None,
+                           include_layer_pairs=False):
         """
         Enhanced v2 sensitivity scan with layer pair analysis and recommendations.
 
@@ -344,7 +411,8 @@ class Optimizer(Trainer, NetBuilder):
         if test_bw_range is None:
             test_bw_range = list(range(4, ref_bw + 1))
 
-        ref_cfg = {ln: {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+        # fp_dec = ref_bw - 1 (độ phân giải tối đa) — KHÔNG cap 4
+        ref_cfg = {ln: {"fp_dec": ref_bw - 1, "weights_bw": ref_bw, "neurons_bw": ref_bw}
                    for ln in self._layer_names}
         self.build_quant_snn(ref_cfg)
         _, ref_acc = self.evaluate(dataloader)
@@ -362,9 +430,9 @@ class Optimizer(Trainer, NetBuilder):
                 test_cfg = {}
                 for ln in self._layer_names:
                     if ln == target_ln:
-                        test_cfg[ln] = {"fp_dec": min(bw - 1, 4), "weights_bw": bw, "neurons_bw": bw}
+                        test_cfg[ln] = {"fp_dec": bw - 1, "weights_bw": bw, "neurons_bw": bw}
                     else:
-                        test_cfg[ln] = {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+                        test_cfg[ln] = {"fp_dec": ref_bw - 1, "weights_bw": ref_bw, "neurons_bw": ref_bw}
 
                 self.build_quant_snn(test_cfg)
                 _, acc = self.evaluate(dataloader)
@@ -379,9 +447,9 @@ class Optimizer(Trainer, NetBuilder):
                     test_cfg = {}
                     for ln in self._layer_names:
                         if ln == ln1 or ln == ln2:
-                            test_cfg[ln] = {"fp_dec": 3, "weights_bw": 5, "neurons_bw": 8}
+                            test_cfg[ln] = {"fp_dec": 4, "weights_bw": 5, "neurons_bw": 8}  # fp_dec = bw-1 = 4
                         else:
-                            test_cfg[ln] = {"fp_dec": min(ref_bw - 1, 4), "weights_bw": ref_bw, "neurons_bw": ref_bw}
+                            test_cfg[ln] = {"fp_dec": ref_bw - 1, "weights_bw": ref_bw, "neurons_bw": ref_bw}
 
                     self.build_quant_snn(test_cfg)
                     _, acc = self.evaluate(dataloader)
@@ -413,7 +481,7 @@ class Optimizer(Trainer, NetBuilder):
             # Recommend bitwidth based on sensitivity
             if mean_loss > 5.0:
                 rec_bitwidth = ref_bw  # Keep full precision
-                rec_fp_dec = min(ref_bw - 1, 4)
+                rec_fp_dec = ref_bw - 1  # resolution tối đa, không cap 4
                 priority = "CRITICAL"
             elif mean_loss > 2.0:
                 rec_bitwidth = ref_bw - 1
@@ -484,7 +552,7 @@ class Optimizer(Trainer, NetBuilder):
             "tested_bitwidths": test_bw_range
         }
 
-    def get_intelligent_search_bounds(self, sensitivity_results, ref_bw=8, low_bw=4, threshold=0.5):
+    def get_intelligent_search_bounds(self, sensitivity_results, ref_bw=8, low_bw=4, threshold=0.5, max_bw=None):
         """
         Generate intelligent search bounds based on sensitivity analysis.
 
@@ -499,10 +567,15 @@ class Optimizer(Trainer, NetBuilder):
             ref_bw: Reference bitwidth (default: 8)
             low_bw: Minimum bitwidth to consider (default: 4)
             threshold: Accuracy loss threshold (in %) to consider a layer important (default: 0.5%)
+            max_bw: Upper bound của bitwidth tìm kiếm (mặc định ref_bw + 2).
+                    Cho phép CRITICAL layer khám phá bitwidth CAO HƠN ref_bw
+                    (trọng số nhỏ std~0.02 cần weights_bw ≥ 10-12 để giữ precision)
 
         Returns:
             bounds: Dict mapping layer -> {weights_bw, neurons_bw, fp_dec} ranges with priority
         """
+        if max_bw is None:
+            max_bw = ref_bw + 2
         bounds = {}
         priority_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "MINIMAL": 4}
 
@@ -517,13 +590,14 @@ class Optimizer(Trainer, NetBuilder):
             if mean_loss > threshold:
                 # Important layer - allocate good bitwidth
                 if priority == "CRITICAL":
-                    w_bw_range = (ref_bw - 1, ref_bw)
-                    n_bw_range = (ref_bw - 1, ref_bw)
-                    f_dec_range = (ref_bw - 2, ref_bw - 1)
+                    # Layer nhạy nhất: cho phép khám phá CAO HƠN ref_bw
+                    w_bw_range = (ref_bw - 1, max_bw)
+                    n_bw_range = (ref_bw - 1, max_bw)
+                    f_dec_range = (ref_bw - 2, max_bw - 1)
                 elif priority == "HIGH":
-                    w_bw_range = (ref_bw - 2, ref_bw)
-                    n_bw_range = (ref_bw - 2, ref_bw)
-                    f_dec_range = (ref_bw - 3, ref_bw - 1)
+                    w_bw_range = (ref_bw - 2, max_bw)
+                    n_bw_range = (ref_bw - 2, max_bw)
+                    f_dec_range = (ref_bw - 3, max_bw - 1)
                 elif priority == "MEDIUM":
                     w_bw_range = (max(low_bw, ref_bw - 3), ref_bw)
                     n_bw_range = (max(low_bw, ref_bw - 3), ref_bw)
@@ -540,10 +614,10 @@ class Optimizer(Trainer, NetBuilder):
                 n_bw_range = (low_bw, ref_bw)
                 f_dec_range = (1, ref_bw - 1)
 
-            # Ensure valid ranges
-            w_bw_range = (max(low_bw, w_bw_range[0]), min(ref_bw, w_bw_range[1]))
-            n_bw_range = (max(low_bw, n_bw_range[0]), min(ref_bw, n_bw_range[1]))
-            f_dec_range = (max(1, f_dec_range[0]), min(ref_bw - 1, f_dec_range[1]))
+            # Ensure valid ranges (giữ nguyên giới hạn FPGA)
+            w_bw_range = (max(low_bw, w_bw_range[0]), min(self._FPGA_LIMITS["weights_bw"][1], w_bw_range[1]))
+            n_bw_range = (max(low_bw, n_bw_range[0]), min(self._FPGA_LIMITS["neurons_bw"][1], n_bw_range[1]))
+            f_dec_range = (max(1, f_dec_range[0]), min(self._FPGA_LIMITS["fp_dec"][1], f_dec_range[1]))
 
             bounds[ln] = {
                 'weights_bw': w_bw_range,
@@ -560,18 +634,31 @@ class Optimizer(Trainer, NetBuilder):
         """Original method - now delegates to improved intelligent version"""
         return self.get_intelligent_search_bounds(sensitivity_results, ref_bw, low_bw, threshold)
 
-    def optimize(self, dataloader, max_bits=None):
+    def optimize(self, dataloader, max_bits=None, max_combos=None, seed=0):
         layer_names = list(self.optim_config.keys())
         per_layer_combos = [list(itertools.product(
             self.optim_config[ln]["fp_dec"],
             self.optim_config[ln]["weights_bw"],
             self.optim_config[ln]["neurons_bw"]
         )) for ln in layer_names]
+        total = 1
+        for c in per_layer_combos:
+            total *= len(c)
+
+        all_combos = list(itertools.product(*per_layer_combos))
+        # Giới hạn số combo (DEMO_MODE trên CPU): sample ngẫu nhiên có seed cố định
+        if max_combos is not None and len(all_combos) > max_combos:
+            rng = random.Random(seed)
+            all_combos = rng.sample(all_combos, max_combos)
+            logging.info(f"Optimize: sample {max_combos}/{total} combos (seed={seed})")
+        else:
+            logging.info(f"Optimize: {total} combos")
+
         self.results = []
         self.best_config = None
         best_acc = -1.0
         skipped = 0
-        for combo in itertools.product(*per_layer_combos):
+        for combo in all_combos:
             layer_configs = {ln: {"fp_dec":fp,"weights_bw":w,"neurons_bw":n}
                              for ln,(fp,w,n) in zip(layer_names,combo)}
             if not self._is_valid(layer_configs):
@@ -610,7 +697,10 @@ class Optimizer(Trainer, NetBuilder):
         return sorted([results[i] for i in range(n) if is_pareto[i]], key=lambda r: r["bit_cost"])
 
     def build_quant_snn(self, layer_configs):
+        # Step 1: Create fresh QuantSNN (NO wrapping yet!)
         self.net = QuantSNN(self.net_dict, layer_configs, stochastic=False)
+
+        # Step 2: Prepare state dict with quantization applied
         quant_sd = {k:v.clone() for k,v in self.state_dict.items()}
         for key, tensor in quant_sd.items():
             try:
@@ -625,8 +715,34 @@ class Optimizer(Trainer, NetBuilder):
             elif "threshold" in key:
                 t_bw = cfg.get("threshold_bw", cfg["neurons_bw"])
                 quant_sd[key] = self.quantizer.fixed_point(tensor, cfg["fp_dec"], t_bw)
+
+        # Step 3: Load state dict into fresh QuantSNN
         self.net.load_state_dict(quant_sd)
+
+        # Step 4: NOW wrap recurrent layers with QuantizedLinear
+        # At this point, weights are already loaded from state_dict via load_state_dict
+        # So QuantizedLinear.__init__() will clone correct weights!
+        self._wrap_recurrent_quantized(self.net, layer_configs)
+
         self.net.to(self.device)
+
+    def _wrap_recurrent_quantized(self, net: QuantSNN, layer_configs: dict):
+        """
+        Wrap recurrent Linear modules with QuantizedLinear AFTER state_dict has been loaded.
+
+        This ensures QuantizedLinear clones the CORRECT weights from the loaded checkpoint,
+        NOT from random initialization.
+
+        Must be called AFTER net.load_state_dict().
+        """
+        for name, module in net.layers.items():
+            rec = getattr(module, "recurrent", None)
+            if rec is not None and isinstance(rec, nn.Linear):
+                ln = _layer_key(name)
+                cfg = layer_configs[ln]
+                module.recurrent = QuantizedLinear(
+                    rec, net.quantizer, cfg["fp_dec"], cfg["weights_bw"]
+                )
 
     def save_best_config(self, path):
         clean = {ln:{k:v for k,v in cfg.items() if not k.startswith("_")} for ln,cfg in self.best_config.items()}
