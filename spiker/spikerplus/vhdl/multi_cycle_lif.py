@@ -112,6 +112,10 @@ class MultiCycleLIF(VHDLblock):
 				gen_type	= "integer",
 				value		= str(
 					self.w_exc_bw))
+		self.entity.generic.add(
+			name		= "rec_weights_bit_width",
+			gen_type	= "integer",
+			value		= str(self.w_exc_bw))
 
 		self.entity.generic.add(
 			name		= "shift",

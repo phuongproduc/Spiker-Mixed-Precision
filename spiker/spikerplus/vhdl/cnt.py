@@ -15,8 +15,8 @@ class Cnt(VHDLblock):
 		if reset_value > 2**bitwidth - 1 or reset_value < 0:
 			raise ValueError("Invalid reset value in " + self.name)
 
-		self.bitwidth = 8
-		self.reset_value = 0
+		self.bitwidth = bitwidth
+		self.reset_value = reset_value
 		self.components = sub_components(self)
 
 		VHDLblock.__init__(self, entity_name = self.name)

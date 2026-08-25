@@ -32,6 +32,12 @@ class Layer(VHDLblock):
             debug = True
             debug_list.append("neuron_dp_none_v")
 
+        # Tự động chuẩn hóa: vector 1D → ma trận 2D
+        if w_rec is not None and hasattr(w_rec, "ndim") and w_rec.ndim == 1:
+            w_rec = w_rec.reshape(-1, 1)
+        if w_rec_bias is not None and hasattr(w_rec_bias, "ndim") and w_rec_bias.ndim == 1:
+            w_rec_bias = w_rec_bias.reshape(-1, 1)
+
         self.n_neurons      = w_exc.shape[0]
         self.n_exc_inputs   = w_exc.shape[1]
         self.n_inh_inputs   = w_inh.shape[1] if w_inh is not None else 0
@@ -41,9 +47,9 @@ class Layer(VHDLblock):
         self.name = "layer_" + str(self.n_neurons) + "_neurons_" + \
             str(self.n_exc_inputs) + "_inputs"
 
-        self.exc_cnt_bitwidth = int(log2(ceil_pow2(self.n_exc_inputs))) if self.n_exc_inputs > 0 else 0
-        self.inh_cnt_bitwidth = int(log2(ceil_pow2(self.n_inh_inputs))) if self.n_inh_inputs > 0 else 0
-        self.rec_cnt_bitwidth = int(log2(ceil_pow2(self.n_rec_inputs))) if self.n_rec_inputs > 0 else 0
+        self.exc_cnt_bitwidth = max(1, int(log2(ceil_pow2(self.n_exc_inputs)))) if self.n_exc_inputs > 0 else 1
+        self.inh_cnt_bitwidth = max(1, int(log2(ceil_pow2(self.n_inh_inputs)))) if self.n_inh_inputs > 0 else 1
+        self.rec_cnt_bitwidth = max(1, int(log2(ceil_pow2(self.n_rec_inputs)))) if self.n_rec_inputs > 0 else 1
 
         self.bitwidth       = bitwidth
         self.fp_decimals    = fp_decimals
@@ -58,6 +64,15 @@ class Layer(VHDLblock):
         self.v_th       = fixed_point_array(v_th, bitwidth, fp_decimals)
 
         self.functional     = functional
+
+        # Ensure recurrent weights and bias are in (N, 1) format for parallel VHDL architecture
+        if self.w_rec is not None and hasattr(self.w_rec, "ndim") and self.w_rec.ndim == 1:
+            self.w_rec = self.w_rec.reshape(-1, 1)
+        if self.w_rec_bias is not None and hasattr(self.w_rec_bias, "ndim") and self.w_rec_bias.ndim == 1:
+            self.w_rec_bias = self.w_rec_bias.reshape(-1, 1)
+
+        w_rec = self.w_rec
+        w_rec_bias = self.w_rec_bias
 
         self.spiker_pkg = SpikerPackage()
 
@@ -158,6 +173,7 @@ class Layer(VHDLblock):
             self.entity.generic.add(name="inh_weights_bit_width", gen_type="integer", value=str(self.w_inh_bw))
         if self.w_exc_bw < self.bitwidth:
             self.entity.generic.add(name="exc_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
+        self.entity.generic.add(name="rec_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
         self.entity.generic.add(name="shift", gen_type="integer", value=str(self.shift))
 
         # Ports
@@ -257,13 +273,25 @@ class Layer(VHDLblock):
                 if self.w_exc_bw < self.bitwidth:
                     self.architecture.signal.add(
                         name="rec_weight_" + hex_index,
-                        signal_type="std_logic_vector(exc_weights_bit_width-1 downto 0)"
+                        signal_type="std_logic_vector(rec_weights_bit_width-1 downto 0)"
                     )
                 else:
                     self.architecture.signal.add(
                         name="rec_weight_" + hex_index,
                         signal_type="std_logic_vector(neuron_bit_width-1 downto 0)"
                     )
+
+
+        # --- Add rec_bias_weight signals (one per neuron) ---
+        if self.n_rec_inputs > 0 and self.w_rec_bias is not None:
+            for i in range(self.n_neurons):
+                hx = int_to_hex(i, max(1, hex_width))
+                # Each neuron instance needs its own bias_value pin
+                # The VHDL template expects signed(rec_bias_weight_XX)
+                self.architecture.signal.add(
+                    name="rec_bias_weight_" + hx,
+                    signal_type="std_logic_vector(rec_weights_bit_width-1 downto 0)"
+                )
 
         # Components
         self.architecture.component.add(self.multi_input)
@@ -438,21 +466,23 @@ class Layer(VHDLblock):
             self.architecture.instances["rec_addr_conv"].generic_map()
             self.architecture.instances["rec_addr_conv"].g_map.add("N", "rec_cnt_bitwidth")
             self.architecture.instances["rec_addr_conv"].port_map()
+            self.architecture.instances["rec_addr_conv"].p_map.add("addr_in", "rec_cnt")
+            self.architecture.instances["rec_addr_conv"].p_map.add("addr_out", "rec_addr")
+
         # Recurrent bias memory
         if self.rec_bias_mem is not None:
             self.architecture.instances.add(self.rec_bias_mem, "rec_bias_mem")
             self.architecture.instances["rec_bias_mem"].generic_map()
             self.architecture.instances["rec_bias_mem"].port_map()
-            self.architecture.instances["rec_bias_mem"].p_map.add("addra", "rec_bias_addr")
+            # Bias is constant, but we use rec_addr to sync with weights if needed
+            # or just address 0 if it has only 1 row.
+            self.architecture.instances["rec_bias_mem"].p_map.add("addra", "rec_addr")
             self.architecture.instances["rec_bias_mem"].p_map.add("clka", "clk")
             for i in range(self.n_neurons):
                 hex_index = int_to_hex(i, hex_width)
                 rec_bias_name = "rec_bias_weight_" + hex_index
                 dout_name = "dout_" + hex_index
                 self.architecture.instances["rec_bias_mem"].p_map.add(dout_name, rec_bias_name)
-
-            self.architecture.instances["rec_addr_conv"].p_map.add("addr_in", "rec_cnt")
-            self.architecture.instances["rec_addr_conv"].p_map.add("addr_out", "rec_addr")
 
         # Barrier
         self.architecture.instances.add(self.barrier, "spikes_barrier")

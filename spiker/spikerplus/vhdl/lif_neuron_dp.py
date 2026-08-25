@@ -14,7 +14,7 @@ class LIFneuronDP(VHDLblock):
 
     def __init__(self, bitwidth=16, w_inh_bw=16, w_exc_bw=16,
                  shift=10, reset="fixed", debug=False, debug_list=[]):
-        self.reset_types = ["fixed", "subtractive", "none"]
+        self.reset_types = ["fixed", "subtractive", "none", "subtract"]
         if reset not in self.reset_types:
             raise ValueError(str(reset) + " reset type not allowed")
         self.reset = reset
@@ -141,8 +141,10 @@ class LIFneuronDP(VHDLblock):
             self.architecture.instances["update_mux"].p_map.add("in2", "exc_weight")
 
         # in3: rec (thay vì inh)
+        # Luôn sử dụng tín hiệu trung gian để cộng rec_weight + rec_bias
+        self.architecture.signal.add(name="in3_signal_rec", signal_type="signed(neuron_bit_width-1 downto 0)")
+        
         if self.w_exc_bw < self.bitwidth:
-            self.architecture.signal.add(name="in3_signal_rec", signal_type="signed(neuron_bit_width-1 downto 0)")
             self.architecture.bodyCodeHeader.add(
                 "in3_signal_rec(neuron_bit_width-1 downto exc_weights_bit_width) <= (others => rec_weight(exc_weights_bit_width-1))",
                 line_end=";\n"
@@ -151,10 +153,14 @@ class LIFneuronDP(VHDLblock):
                 "in3_signal_rec(exc_weights_bit_width-1 downto 0) <= rec_weight + rec_bias",
                 line_end=";\n"
             )
-            self.architecture.instances["update_mux"].p_map.add("in3", "in3_signal_rec")
         else:
-            self.architecture.instances["update_mux"].p_map.add("in3", "rec_weight")
-
+            # w_exc_bw == bitwidth
+            self.architecture.bodyCodeHeader.add(
+                "in3_signal_rec <= rec_weight + rec_bias",
+                line_end=";\n"
+            )
+        
+        self.architecture.instances["update_mux"].p_map.add("in3", "in3_signal_rec")
         self.architecture.instances["update_mux"].p_map.add("mux_out", "update")
 
         # Adder/subtractor (v + update)

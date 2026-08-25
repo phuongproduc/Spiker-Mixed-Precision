@@ -1,5 +1,6 @@
 import torch
 import numpy as np
+import re
 from copy import deepcopy
 from math import log2
 import logging
@@ -233,7 +234,7 @@ class Network(VHDLblock, dict):
             # Add layer's output signals 
             for _, port in layer_ports:
 
-                if port.direction is "out" and port.name != "ready":
+                if port.direction == "out" and port.name != "ready":
 
                     for _, generic in layer.entity.generic.items():
 
@@ -455,7 +456,7 @@ class FullAccelerator(VHDLblock):
 
         for name in self.net.entity.port:
             if name != "in_spikes" and name != \
-            "out_spikes":
+            "out_spikes" and name != "neuron_dp_none_v":
 
                 self.entity.port.add(
                     name        = name,
@@ -463,7 +464,34 @@ class FullAccelerator(VHDLblock):
                             name].direction,
                     port_type   = self.net.entity.port[
                             name].port_type
-                )    
+                )
+
+        # Handle membrane voltage multiplexing to save pins
+        has_mem_v = "neuron_dp_none_v" in self.net.entity.port
+        if has_mem_v:
+            mem_v_port = self.net.entity.port["neuron_dp_none_v"]
+            total_bw_match = re.search(r'\((\d+)', mem_v_port.port_type)
+            if total_bw_match:
+                total_bw = int(total_bw_match.group(1)) + 1
+                neuron_bw = total_bw // self.output_size
+
+                self.entity.port.add(
+                    name        = "neuron_v",
+                    direction   = "out",
+                    port_type   = "signed(" + str(neuron_bw-1) + " downto 0)"
+                )
+
+                self.architecture.signal.add(
+                    name        = "neuron_dp_none_v_int",
+                    signal_type = "signed(" + str(total_bw-1) + " downto 0)"
+                )
+
+                self.mem_v_mux = Mux(
+                    n_in        = 2**self.out_addr_bw,
+                    in_type     = "signed",
+                    bitwidth    = neuron_bw
+                )
+                self.architecture.component.add(self.mem_v_mux)
 
         self.entity.port.add(
             name        = "in_spike",
@@ -579,6 +607,27 @@ class FullAccelerator(VHDLblock):
         self.architecture.instances["snn"].generic_map()
         self.architecture.instances["snn"].port_map()
 
+        if has_mem_v:
+            self.architecture.instances.add(self.mem_v_mux, "mem_v_mux")
+            self.architecture.instances["mem_v_mux"].port_map()
+            if self.output_size > 2:
+                self.architecture.instances["mem_v_mux"].p_map.add("mux_sel", "out_spike_addr")
+            else:
+                self.architecture.instances["mem_v_mux"].p_map.add("mux_sel", "out_spike_addr(0)")
+
+            for i in range(self.output_size):
+                self.architecture.instances["mem_v_mux"].p_map.add(
+                    "in" + str(i),
+                    "neuron_dp_none_v_int(" + str(neuron_bw*(i+1)-1) + " downto " + str(neuron_bw*i) + ")"
+                )
+
+            if self.output_size < 2**self.out_addr_bw:
+                for i in range(self.output_size, 2**self.out_addr_bw):
+                    self.architecture.instances["mem_v_mux"].p_map.add("in" + str(i), "(others => '0')")
+
+            self.architecture.instances["mem_v_mux"].p_map.add("mux_out", "neuron_v")
+            self.architecture.instances["snn"].p_map.add("neuron_dp_none_v", "neuron_dp_none_v_int")
+
         if self.input_size < 2**self.in_addr_bw:
             self.architecture.instances["snn"].p_map.add(
                 "in_spikes", "in_spikes(" +
@@ -596,7 +645,7 @@ class FullAccelerator_tb(Testbench):
 
         self.spiker_pkg = SpikerPackage()
 
-        self.dut = dummy_accelerator   # Lưu ý: biến dummy_accelerator chưa được định nghĩa, bạn nên sửa thành full_accelerator
+        self.dut = full_accelerator   # Lưu ý: biến dummy_accelerator chưa được định nghĩa, bạn nên sửa thành full_accelerator
         self.components = sub_components(self)
 
         super().__init__(

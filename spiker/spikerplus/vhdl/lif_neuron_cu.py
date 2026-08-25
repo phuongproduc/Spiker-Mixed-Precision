@@ -6,7 +6,7 @@ from .vhdltools.if_statement import If
 class LIFneuronCU(VHDLblock):
 
     def __init__(self, reset="fixed", debug=False, debug_list=[]):
-        self.reset_types = ["fixed", "subtractive", "none"]
+        self.reset_types = ["fixed", "subtractive", "none", "subtract"]
         if reset not in self.reset_types:
             raise ValueError(str(reset) + " reset type not allowed")
         self.reset = reset
@@ -77,7 +77,7 @@ class LIFneuronCU(VHDLblock):
         inh_check = If()
         inh_check._if_.conditions.add("inh = '1'")
         inh_check._if_.body.add("next_state <= inhibit;")
-        inh_check._else_.body.add("next_state <= idle;")
+        inh_check._else_.body.add("next_state <= excite;")
 
         exc_check = If()
         exc_check._if_.conditions.add("exc = '1'")

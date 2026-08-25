@@ -11,7 +11,7 @@ from .vhdltools.vhdl_block import VHDLblock
 class LIFneuron(VHDLblock):
     def __init__(self, bitwidth=16, w_inh_bw=16, w_exc_bw=16,
                  shift=10, reset="fixed", debug=False, debug_list=[]):
-        self.reset_types = ["fixed", "subtractive", "none"]
+        self.reset_types = ["fixed", "subtractive", "none", "subtract"]
         if reset not in self.reset_types:
             raise ValueError(str(reset) + " reset type not allowed")
         self.reset = reset
@@ -59,6 +59,7 @@ class LIFneuron(VHDLblock):
             self.entity.generic.add(name="inh_weights_bit_width", gen_type="integer", value=str(self.w_inh_bw))
         if self.w_exc_bw < self.bitwidth:
             self.entity.generic.add(name="exc_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
+        self.entity.generic.add(name="rec_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
         self.entity.generic.add(name="shift", gen_type="integer", value=str(self.shift))
 
         # Ports
@@ -156,6 +157,7 @@ class LIFneuron(VHDLblock):
         self.architecture.instances["datapath"].p_map.add("exc_weight", "masked_exc_weight")
         self.architecture.instances["datapath"].p_map.add("inh_weight", "masked_inh_weight")
         self.architecture.instances["datapath"].p_map.add("rec_weight", "masked_rec_weight")
+        self.architecture.instances["datapath"].p_map.add("rec_bias", "rec_bias")
 
         # Control unit
         self.architecture.instances.add(self.control_unit, "control_unit")

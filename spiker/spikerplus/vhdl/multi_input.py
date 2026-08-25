@@ -115,6 +115,9 @@ class MultiInput(VHDLblock):
 
         # Datapath instance
         self.architecture.instances.add(self.datapath, "datapath")
+        self.architecture.component.add(self.datapath)
+        self.architecture.instances["datapath"].generic_map()
+        self.architecture.instances["datapath"].port_map()
         self.architecture.instances["datapath"].generic_map()
         self.architecture.instances["datapath"].port_map()
         self.architecture.instances["datapath"].p_map.add("clk", "clk")
@@ -160,6 +163,9 @@ class MultiInput(VHDLblock):
 
         # Control unit instance
         self.architecture.instances.add(self.control_unit, "control_unit")
+        self.architecture.component.add(self.control_unit)
+        self.architecture.instances["control_unit"].generic_map()
+        self.architecture.instances["control_unit"].port_map()
         self.architecture.instances["control_unit"].generic_map()
         self.architecture.instances["control_unit"].port_map()
         self.architecture.instances["control_unit"].p_map.add("clk", "clk")
@@ -193,6 +199,20 @@ class MultiInput(VHDLblock):
         self.architecture.instances["control_unit"].p_map.add("spike_rst_n", "spike_rst_n")
         self.architecture.instances["control_unit"].p_map.add("neuron_restart", "neuron_restart")
         self.architecture.instances["control_unit"].p_map.add("ready", "ready")
+
+        # Remove auto-mapped ports that have no corresponding signal
+        # when inhibitory/recurrent inputs are absent (ports not declared)
+        if self.n_inh_inputs == 0:
+            # 'inh' output port of control_unit has no target signal in parent
+            for k in ["inh", "inh_spike"]:
+                if k in self.architecture.instances["control_unit"].p_map:
+                    del self.architecture.instances["control_unit"].p_map[k]
+        if self.n_rec_inputs == 0:
+            # 'rec' output port of control_unit has no target signal in parent
+            for k in ["rec", "rec_spike"]:
+                if k in self.architecture.instances["control_unit"].p_map:
+                    del self.architecture.instances["control_unit"].p_map[k]
+
         self.architecture.instances["control_unit"].p_map.add("exc", "exc")
         if self.n_inh_inputs > 0:
             self.architecture.instances["control_unit"].p_map.add("inh", "inh")
@@ -201,12 +221,10 @@ class MultiInput(VHDLblock):
         if self.n_inh_inputs == 0:
             self.architecture.bodyCodeHeader.add("inh_yes <= '0';")
             self.architecture.bodyCodeHeader.add("inh_stop <= '0';")
-            self.architecture.bodyCodeHeader.add("inh_cnt <= (others => '0');")
             self.architecture.bodyCodeHeader.add("inh_spike <= '0';")
         if self.n_rec_inputs == 0:
             self.architecture.bodyCodeHeader.add("rec_yes <= '0';")
             self.architecture.bodyCodeHeader.add("rec_stop <= '0';")
-            self.architecture.bodyCodeHeader.add("rec_cnt <= (others => '0');")
             self.architecture.bodyCodeHeader.add("rec_spike <= '0';")
         if debug:
             debug_component(self, debug_list)

@@ -92,9 +92,8 @@ class QuantizedLinear(nn.Module):
 
 
 class QuantSNN(SNN):
-    # 🔧 OPTION A — disable mem quantization for accurate weight PTQ benchmark
-    # Bật lại thành True khi cần mô phỏng đầy đủ behavior FPGA.
-    _MEM_QUANT_ENABLED = False
+    # 🔧 ENABLED — Mô phỏng chính xác hành vi của FPGA (mọi trạng thái đều là số nguyên/fixed-point)
+    _MEM_QUANT_ENABLED = True
 
     def __init__(self, net_dict, layer_configs, stochastic=False):
         super().__init__(net_dict)
@@ -183,7 +182,8 @@ class QuantSNN(SNN):
 
 
 class Optimizer(Trainer, NetBuilder):
-    ACC_TOLERANCE = 0.005
+    # Giảm xuống 0.1% để ưu tiên các cấu hình có độ chính xác cao nhất
+    ACC_TOLERANCE = 0.001
     # fp_dec max mở rộng lên 15 (thay vì 4): với trọng số nhỏ (std~0.02),
     # fp_dec=4 có resolution 1/16=0.0625 → xóa sạch ~90% trọng số.
     # _is_valid() vẫn ép fp_dec ≤ min(weights_bw, neurons_bw) - 1.

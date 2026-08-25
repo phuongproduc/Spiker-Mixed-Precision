@@ -19,12 +19,16 @@ class Rom(VHDLblock):
 			functional = False, debug = False, debug_list = []): 
 
 		self.name_term = name_term
+		# Tự động chuẩn hóa: nếu init_array là vector 1D -> reshape thành 2D
+		if init_array.ndim == 1:
+			init_array = init_array.reshape(-1, 1)
+
 		self.name = "rom_" + str(init_array.shape[1]) + "x" + \
 			str(init_array.shape[0]) + self.name_term
 
 		self.rom_columns	= init_array.shape[0]
 		self.rom_rows		= init_array.shape[1]
-		self.addr_width		= int(log2(ceil_pow2(self.rom_rows)))
+		self.addr_width		= max(1, int(log2(ceil_pow2(self.rom_rows))))
 
 		if self.rom_columns*bitwidth > max_word_size:
 			raise ValueError("Cannot fit ROM. Data are too large")
