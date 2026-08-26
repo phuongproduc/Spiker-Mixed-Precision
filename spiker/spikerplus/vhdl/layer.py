@@ -25,7 +25,7 @@ class Layer(VHDLblock):
              w_rec_bias = None,
              v_th = np.array([8]),
              v_reset = np.array([2]), bitwidth = 16, fp_decimals = 0,
-             w_inh_bw = 5, w_exc_bw = 5, shift = 10, reset = "fixed",
+             w_inh_bw = 5, w_exc_bw = 5, shift = 10, weight_shift = 0, reset = "fixed",
              functional = False, debug = False, debug_list = []):
 
         if reset == "none" and functional is True:
@@ -56,6 +56,7 @@ class Layer(VHDLblock):
         self.w_exc_bw       = w_exc_bw
         self.w_inh_bw       = w_inh_bw
         self.shift          = shift
+        self.weight_shift    = weight_shift
 
         self.w_exc      = w_exc
         self.w_inh      = w_inh
@@ -89,6 +90,7 @@ class Layer(VHDLblock):
             w_inh_bw    = w_inh_bw,
             w_exc_bw    = w_exc_bw,
             shift       = shift,
+            weight_shift = weight_shift,
             reset       = reset,
             debug       = debug,
             debug_list  = debug_list
@@ -175,6 +177,7 @@ class Layer(VHDLblock):
             self.entity.generic.add(name="exc_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
         self.entity.generic.add(name="rec_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
         self.entity.generic.add(name="shift", gen_type="integer", value=str(self.shift))
+        self.entity.generic.add(name="weight_shift", gen_type="integer", value=str(self.weight_shift))
 
         # Ports
         self.entity.port.add(name="clk", direction="in", port_type="std_logic")
@@ -224,6 +227,7 @@ class Layer(VHDLblock):
             ("exc_spike", "std_logic"),
             ("inh_spike", "std_logic"),
             ("rec_spike", "std_logic"),
+            ("bias_signal", "std_logic"), # <-- Tín hiệu mới
             ("exc_cnt", "std_logic_vector(exc_cnt_bitwidth-1 downto 0)"),
             ("inh_cnt", "std_logic_vector(inh_cnt_bitwidth-1 downto 0)"),
             ("rec_cnt", "std_logic_vector(rec_cnt_bitwidth-1 downto 0)"),
@@ -346,6 +350,7 @@ class Layer(VHDLblock):
             self.architecture.instances["multi_input_control"].p_map.add("inh_spike", "inh_spike")
         if self.n_rec_inputs > 0:
             self.architecture.instances["multi_input_control"].p_map.add("rec_spike", "rec_spike")
+        self.architecture.instances["multi_input_control"].p_map.add("bias", "bias_signal") # <-- Kết nối
         self.architecture.instances["multi_input_control"].p_map.add("exc_cnt", "exc_cnt")
         if self.n_inh_inputs > 0:
             self.architecture.instances["multi_input_control"].p_map.add("inh_cnt", "inh_cnt")
@@ -370,6 +375,7 @@ class Layer(VHDLblock):
             self.architecture.instances[neuron_name].p_map.add("rst_n", "rst_n")
             self.architecture.instances[neuron_name].p_map.add("restart", "restart")
             self.architecture.instances[neuron_name].p_map.add("exc", "exc")   # vẫn kết nối dù không dùng
+            self.architecture.instances[neuron_name].p_map.add("bias", "bias_signal") # <-- Kích hoạt Bias mỗi timestep
             if self.n_rec_inputs > 0:
                 self.architecture.instances[neuron_name].p_map.add("rec", "rec")
             else:

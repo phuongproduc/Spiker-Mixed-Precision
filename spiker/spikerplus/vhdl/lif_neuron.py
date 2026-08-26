@@ -10,7 +10,7 @@ from .vhdltools.vhdl_block import VHDLblock
 
 class LIFneuron(VHDLblock):
     def __init__(self, bitwidth=16, w_inh_bw=16, w_exc_bw=16,
-                 shift=10, reset="fixed", debug=False, debug_list=[]):
+                 shift=10, weight_shift=0, reset="fixed", debug=False, debug_list=[]):
         self.reset_types = ["fixed", "subtractive", "none", "subtract"]
         if reset not in self.reset_types:
             raise ValueError(str(reset) + " reset type not allowed")
@@ -24,6 +24,7 @@ class LIFneuron(VHDLblock):
             w_inh_bw=w_inh_bw,
             w_exc_bw=w_exc_bw,
             shift=shift,
+            weight_shift=weight_shift,
             reset=reset,
             debug=debug,
             debug_list=debug_list
@@ -41,6 +42,7 @@ class LIFneuron(VHDLblock):
         self.w_exc_bw = w_exc_bw
         self.w_inh_bw = w_inh_bw
         self.shift = shift
+        self.weight_shift = weight_shift
         self.components = sub_components(self)
 
         super().__init__(entity_name=self.name)
@@ -61,6 +63,7 @@ class LIFneuron(VHDLblock):
             self.entity.generic.add(name="exc_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
         self.entity.generic.add(name="rec_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
         self.entity.generic.add(name="shift", gen_type="integer", value=str(self.shift))
+        self.entity.generic.add(name="weight_shift", gen_type="integer", value=str(self.weight_shift))
 
         # Ports
         self.entity.port.add(name="v_th", direction="in", port_type="signed(neuron_bit_width-1 downto 0)")
@@ -109,6 +112,7 @@ class LIFneuron(VHDLblock):
         self.entity.port.add(name="exc_spike", direction="in", port_type="std_logic")
         self.entity.port.add(name="inh_spike", direction="in", port_type="std_logic")
         self.entity.port.add(name="rec_spike", direction="in", port_type="std_logic")
+        self.entity.port.add(name="bias", direction="in", port_type="std_logic")
 
         # Output
         self.entity.port.add(name="neuron_ready", direction="out", port_type="std_logic")
@@ -164,6 +168,7 @@ class LIFneuron(VHDLblock):
         self.architecture.instances["control_unit"].generic_map()
         self.architecture.instances["control_unit"].port_map()
         self.architecture.instances["control_unit"].p_map.add("rec", "rec")   # kết nối rec
+        self.architecture.instances["control_unit"].p_map.add("bias", "bias") # kết nối bias
 
         # Exc mask
         self.architecture.instances.add(self.and_mask, "exc_mask")

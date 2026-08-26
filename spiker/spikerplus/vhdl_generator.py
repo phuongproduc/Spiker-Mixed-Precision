@@ -72,26 +72,25 @@ class VhdlGenerator:
         weights_bw = cfg["weights_bw"]
         fp_dec     = cfg["fp_dec"]
 
-        # Threshold
-        th_float = np.repeat(self.extract_threshold(layer), ff_w.shape[0])
-        th_int   = fixed_point_array(th_float, neurons_bw, fp_dec, conv_type="signed")
+        # Tích hợp logic Headroom (giống QuantSNN và run_integer_emulation)
+        # mem_fp = neurons_bw - 1 (sign) - 5 (int headroom)
+        mem_int_bits = 5
+        mem_fp = max(1, neurons_bw - 1 - mem_int_bits)
+        weight_shift = max(0, fp_dec - mem_fp)
 
-        # Feedforward weight
+        # Threshold PHẢI ở scale mem_fp để so sánh trực tiếp với membrane
+        th_float = np.repeat(self.extract_threshold(layer), ff_w.shape[0])
+        th_int   = fixed_point_array(th_float, neurons_bw, mem_fp, conv_type="signed")
+
+        # Feedforward weight vẫn ở scale fp_dec nguyên bản
         ff_w_int = fixed_point_array(ff_w, weights_bw, fp_dec, conv_type="signed")
 
-        # Recurrent weight (nếu có)
-        fb_w_float = self.extract_weights(layer)  # sẽ lấy recurrent.weight nếu có
-        if fb_w_float is not None and fb_w_float.size > 0:
-            rec_w_int = fixed_point_array(fb_w_float, weights_bw, fp_dec, conv_type="signed")
-        else:
-            rec_w_int = None
+        # Recurrent weight/bias
+        fb_w_float = self.extract_weights(layer)
+        rec_w_int = fixed_point_array(fb_w_float, weights_bw, fp_dec, conv_type="signed") if fb_w_float is not None and fb_w_float.size > 0 else None
 
-        # Recurrent bias (nếu có)
         fb_bias_float = self.extract_fb_bias(layer)
-        if fb_bias_float is not None and fb_bias_float.size > 0:
-            rec_bias_int = fixed_point_array(fb_bias_float, weights_bw, fp_dec, conv_type="signed")
-        else:
-            rec_bias_int = None
+        rec_bias_int = fixed_point_array(fb_bias_float, weights_bw, fp_dec, conv_type="signed") if fb_bias_float is not None and fb_bias_float.size > 0 else None
 
         beta_shift = self.extract_beta(layer)
         reset      = self.extract_reset(layer)
@@ -99,16 +98,16 @@ class VhdlGenerator:
         return Layer(
             label       = layer,
             w_exc       = ff_w_int,
-            w_inh       = None,        # không dùng inh
-            w_rec       = rec_w_int,         # truyền recurrent vào đây
-            w_rec_bias  = rec_bias_int,    # truyền recurrent bias vào đây
+            w_inh       = None,
+            w_rec       = rec_w_int,
+            w_rec_bias  = rec_bias_int,
             v_th        = th_int,
             bitwidth    = neurons_bw,
             fp_decimals = fp_dec,
-            w_inh_bw    = weights_bw,        # vẫn dùng chung
+            w_inh_bw    = weights_bw,
             w_exc_bw    = weights_bw,
-
             shift       = beta_shift,
+            weight_shift = weight_shift, # Truyền tham số dịch bit xuống hardware
             reset       = reset,
             functional  = self.functional
         )
@@ -144,11 +143,19 @@ class VhdlGenerator:
             return None
 
     def extract_fb_bias(self, layer):
-        """Extract recurrent bias from layer if present."""
-        if hasattr(self.net.layers[layer], "recurrent") and hasattr(self.net.layers[layer].recurrent, "bias"):
+        """Extract bias from layer. Check both recurrent bias and linear bias."""
+        # 1. Check for recurrent.bias (RLIF)
+        if hasattr(self.net.layers[layer], "recurrent") and hasattr(self.net.layers[layer].recurrent, "bias") and self.net.layers[layer].recurrent.bias is not None:
             return self.net.layers[layer].recurrent.bias.data.cpu().numpy()
-        else:
-            return None
+        # 2. Check for linear bias (Standard LIF with bias)
+        # Note: We need to find the fc layer associated with this neuron layer
+        # Since Layer objects in vhdl_generator take w_exc and w_rec_bias separately,
+        # we check if the linear layer just before this one had a bias.
+        ln_idx = int(re.findall(r'\d+', layer)[0])
+        fc_key = f"fc{ln_idx}"
+        if fc_key in self.net.layers and hasattr(self.net.layers[fc_key], "bias") and self.net.layers[fc_key].bias is not None:
+            return self.net.layers[fc_key].bias.data.cpu().numpy()
+        return None
 
     def extract_threshold(self, layer):
         if hasattr(self.net.layers[layer], "threshold"):

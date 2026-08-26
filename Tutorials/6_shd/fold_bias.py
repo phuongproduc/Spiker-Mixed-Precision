@@ -29,21 +29,33 @@ def fold_checkpoint(input_path, output_path):
     print(f"  threshold: {th:.6f}")
 
     # Compute folded threshold
+    # DC bias folding: V_steady = bias / (1 - beta)
     bias_steady = b.mean().item() / (1 - beta)
     new_th = th - bias_steady
 
     print(f"  bias_steady (mean/(1-beta)): {bias_steady:.6f}")
     print(f"  new_threshold: {new_th:.6f}")
-    print(f"  ratio new/orig: {new_th/th:.4f}")
 
-    # Update the model's threshold parameter
-    # The RLeaky layer stores threshold as a parameter
-    # Access it via the state_dict key
-    th_key = 'layers.rlif1.threshold'
-    if th_key in sd:
-        # Update the threshold value in state_dict
-        sd[th_key] = torch.tensor(new_th, dtype=sd[th_key].dtype)
-        print(f"  Updated threshold in state_dict to {new_th:.6f}")
+    # 1. Update threshold
+    sd['layers.rlif1.threshold'] = torch.tensor(new_th, dtype=sd['layers.rlif1.threshold'].dtype)
+
+    # 2. IMPORTANT: Zero out the bias so VHDL generator doesn't use it
+    sd['layers.rlif1.recurrent.bias'].fill_(0.0)
+    print(f"  ✓ Set layers.rlif1.recurrent.bias to 0.0")
+
+    # 3. Check and Fold fc2.bias (Layer 1) if exists
+    if 'layers.fc2.bias' in sd:
+        b2 = sd['layers.fc2.bias']
+        beta2 = sd['layers.lif2.beta'].item()
+        th2 = sd['layers.lif2.threshold'].item()
+
+        bias_steady2 = b2.mean().item() / (1 - beta2)
+        new_th2 = th2 - bias_steady2
+
+        sd['layers.lif2.threshold'] = torch.tensor(new_th2, dtype=sd['layers.lif2.threshold'].dtype)
+        sd['layers.fc2.bias'].fill_(0.0)
+        print(f"  ✓ Folded fc2.bias ({b2.mean().item():.6f}) into lif2.threshold")
+        print(f"    New lif2.threshold: {new_th2:.6f}")
 
     # Also update any other potential threshold-related params
     # Check for graded_spikes_factor or other scaling

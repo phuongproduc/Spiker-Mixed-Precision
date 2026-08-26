@@ -13,7 +13,7 @@ from .vhdltools.if_statement import If
 class LIFneuronDP(VHDLblock):
 
     def __init__(self, bitwidth=16, w_inh_bw=16, w_exc_bw=16,
-                 shift=10, reset="fixed", debug=False, debug_list=[]):
+                 shift=10, weight_shift=0, reset="fixed", debug=False, debug_list=[]):
         self.reset_types = ["fixed", "subtractive", "none", "subtract"]
         if reset not in self.reset_types:
             raise ValueError(str(reset) + " reset type not allowed")
@@ -21,7 +21,7 @@ class LIFneuronDP(VHDLblock):
         self.name = "neuron_dp_" + self.reset
 
         self.shifter = Shifter(bitwidth=bitwidth, shift=shift)
-        self.mux4to1_signed = Mux(n_in=4, in_type="signed", bitwidth=bitwidth)
+        self.mux8to1_signed = Mux(n_in=8, in_type="signed", bitwidth=bitwidth)
         self.add_sub = AddSub(bitwidth=bitwidth, saturated=True)
         if self.reset == "fixed":
             self.mux2to1_signed = Mux(n_in=2, in_type="signed", bitwidth=bitwidth)
@@ -32,6 +32,7 @@ class LIFneuronDP(VHDLblock):
         self.w_exc_bw = w_exc_bw
         self.w_inh_bw = w_inh_bw
         self.shift = shift
+        self.weight_shift = weight_shift
         self.components = sub_components(self)
 
         super().__init__(entity_name=self.name)
@@ -51,6 +52,7 @@ class LIFneuronDP(VHDLblock):
         # Thêm generic cho rec (dùng chung bitwidth với exc)
         self.entity.generic.add(name="rec_weights_bit_width", gen_type="integer", value=str(self.w_exc_bw))
         self.entity.generic.add(name="shift", gen_type="integer", value=str(self.shift))
+        self.entity.generic.add(name="weight_shift", gen_type="integer", value=str(self.weight_shift))
 
         # Ports
         self.entity.port.add(name="v_th", direction="in", port_type="signed(neuron_bit_width-1 downto 0)")
@@ -95,7 +97,7 @@ class LIFneuronDP(VHDLblock):
         # Components
         self.architecture.component.add(self.shifter)
         self.architecture.component.add(self.add_sub)
-        self.architecture.component.add(self.mux4to1_signed)
+        self.architecture.component.add(self.mux8to1_signed)
         if self.reset == "fixed":
             self.architecture.component.add(self.mux2to1_signed)
         self.architecture.component.add(self.reg_signed_sync_rst)
@@ -107,60 +109,56 @@ class LIFneuronDP(VHDLblock):
         self.architecture.instances["v_shifter"].g_map.add("N", "neuron_bit_width")
         self.architecture.instances["v_shifter"].port_map("pos", "v", "v_shifted")
 
-        # Mux 4-to-1
-        self.architecture.instances.add(self.mux4to1_signed, "update_mux")
+        # Mux 8-to-1
+        self.architecture.instances.add(self.mux8to1_signed, "update_mux")
         self.architecture.instances["update_mux"].generic_map()
         self.architecture.instances["update_mux"].g_map.add("bitwidth", "neuron_bit_width")
         self.architecture.instances["update_mux"].port_map(mode="no")
         self.architecture.instances["update_mux"].p_map.add("mux_sel", "update_sel")
 
-        # in0
-        if self.reset == "fixed":
-            self.architecture.instances["update_mux"].p_map.add("in0", "(others => '0')")
-        elif self.reset == "subtractive":
-            self.architecture.instances["update_mux"].p_map.add("in0", "v_th")
-        elif self.reset == "none":
-            self.architecture.instances["update_mux"].p_map.add("in0", "(others => '0')")
+        # in0: BIAS
+        self.architecture.signal.add(name="in0_raw", signal_type="signed(neuron_bit_width-1 downto 0)")
+        self.architecture.signal.add(name="in0_shifted", signal_type="signed(neuron_bit_width-1 downto 0)")
+        if self.w_exc_bw < self.bitwidth:
+            self.architecture.bodyCodeHeader.add("in0_raw(neuron_bit_width-1 downto rec_weights_bit_width) <= (others => rec_bias(rec_weights_bit_width-1));\n")
+            self.architecture.bodyCodeHeader.add("in0_raw(rec_weights_bit_width-1 downto 0) <= rec_bias;\n")
+        else:
+            self.architecture.bodyCodeHeader.add("in0_raw <= rec_bias;\n")
+        self.architecture.bodyCodeHeader.add("in0_shifted <= shift_right(in0_raw, weight_shift);\n")
+        self.architecture.instances["update_mux"].p_map.add("in0", "in0_shifted")
 
-        # in1: leak
+        # in1: LEAK
         self.architecture.instances["update_mux"].p_map.add("in1", "v_shifted")
 
-        # in2: exc
+        # in2: EXCITE
+        self.architecture.signal.add(name="in2_raw", signal_type="signed(neuron_bit_width-1 downto 0)")
+        self.architecture.signal.add(name="in2_shifted", signal_type="signed(neuron_bit_width-1 downto 0)")
         if self.w_exc_bw < self.bitwidth:
-            self.architecture.signal.add(name="in2_signal", signal_type="signed(neuron_bit_width-1 downto 0)")
-            self.architecture.bodyCodeHeader.add(
-                "in2_signal(neuron_bit_width-1 downto exc_weights_bit_width) <= (others => exc_weight(exc_weights_bit_width-1))",
-                line_end=";\n"
-            )
-            self.architecture.bodyCodeHeader.add(
-                "in2_signal(exc_weights_bit_width-1 downto 0) <= exc_weight",
-                line_end=";\n"
-            )
-            self.architecture.instances["update_mux"].p_map.add("in2", "in2_signal")
+            self.architecture.bodyCodeHeader.add("in2_raw(neuron_bit_width-1 downto exc_weights_bit_width) <= (others => exc_weight(exc_weights_bit_width-1));\n")
+            self.architecture.bodyCodeHeader.add("in2_raw(exc_weights_bit_width-1 downto 0) <= exc_weight;\n")
         else:
-            self.architecture.instances["update_mux"].p_map.add("in2", "exc_weight")
+            self.architecture.bodyCodeHeader.add("in2_raw <= exc_weight;\n")
+        self.architecture.bodyCodeHeader.add("in2_shifted <= shift_right(in2_raw, weight_shift);\n")
+        self.architecture.instances["update_mux"].p_map.add("in2", "in2_shifted")
 
-        # in3: rec (thay vì inh)
-        # Luôn sử dụng tín hiệu trung gian để cộng rec_weight + rec_bias
-        self.architecture.signal.add(name="in3_signal_rec", signal_type="signed(neuron_bit_width-1 downto 0)")
-        
+        # in3: RECURRENT
+        self.architecture.signal.add(name="in3_raw", signal_type="signed(neuron_bit_width-1 downto 0)")
+        self.architecture.signal.add(name="in3_shifted", signal_type="signed(neuron_bit_width-1 downto 0)")
         if self.w_exc_bw < self.bitwidth:
-            self.architecture.bodyCodeHeader.add(
-                "in3_signal_rec(neuron_bit_width-1 downto exc_weights_bit_width) <= (others => rec_weight(exc_weights_bit_width-1))",
-                line_end=";\n"
-            )
-            self.architecture.bodyCodeHeader.add(
-                "in3_signal_rec(exc_weights_bit_width-1 downto 0) <= rec_weight + rec_bias",
-                line_end=";\n"
-            )
+            self.architecture.bodyCodeHeader.add("in3_raw(neuron_bit_width-1 downto rec_weights_bit_width) <= (others => rec_weight(rec_weights_bit_width-1));\n")
+            self.architecture.bodyCodeHeader.add("in3_raw(rec_weights_bit_width-1 downto 0) <= rec_weight;\n")
         else:
-            # w_exc_bw == bitwidth
-            self.architecture.bodyCodeHeader.add(
-                "in3_signal_rec <= rec_weight + rec_bias",
-                line_end=";\n"
-            )
-        
-        self.architecture.instances["update_mux"].p_map.add("in3", "in3_signal_rec")
+            self.architecture.bodyCodeHeader.add("in3_raw <= rec_weight;\n")
+        self.architecture.bodyCodeHeader.add("in3_shifted <= shift_right(in3_raw, weight_shift);\n")
+        self.architecture.instances["update_mux"].p_map.add("in3", "in3_shifted")
+
+        # in4: SUBTRACTIVE RESET (V_th)
+        self.architecture.instances["update_mux"].p_map.add("in4", "v_th")
+
+        # Các input còn lại gán bằng 0
+        for i in range(5, 8):
+            self.architecture.instances["update_mux"].p_map.add("in"+str(i), "(others => '0')")
+
         self.architecture.instances["update_mux"].p_map.add("mux_out", "update")
 
         # Adder/subtractor (v + update)

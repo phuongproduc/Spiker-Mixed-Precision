@@ -148,9 +148,10 @@ class QuantSNN(SNN):
                 self.record(layer)
         self.stack_rec()
 
-    # Headroom integer bits cho mem/syn-state: mem thực tế có thể đạt |x|~44,
-    # ±64 (7 bits) là an toàn với các bài toán 200 timesteps.
-    _MEM_INT_BITS = 7
+    # Headroom integer bits cho mem/syn-state:
+    # Giảm từ 7 xuống 5 để tăng độ phân giải thập phân (fractional bits).
+    # Với threshold ~0.7, range +/-16 (5 bits) vẫn cực kỳ an toàn.
+    _MEM_INT_BITS = 5
 
     @classmethod
     def _mem_fp_dec(cls, cfg):
@@ -224,8 +225,10 @@ class Optimizer(Trainer, NetBuilder):
                 raise ValueError(f"{ln} not in net_dict")
             parsed[ln] = {}
             for param, rng in layer_cfg.items():
+                # Chỉ xử lý các tham số lượng tử hóa hợp lệ, bỏ qua metadata như 'priority'
                 if param not in self._DEFAULTS:
-                    raise ValueError(f"Invalid param {param}")
+                    continue
+
                 lo = rng.get("min", self._DEFAULTS[param]["min"])
                 hi = rng.get("max", self._DEFAULTS[param]["max"])
                 if lo > hi:
@@ -614,15 +617,11 @@ class Optimizer(Trainer, NetBuilder):
                 n_bw_range = (low_bw, ref_bw)
                 f_dec_range = (1, ref_bw - 1)
 
-            # Ensure valid ranges (giữ nguyên giới hạn FPGA)
-            w_bw_range = (max(low_bw, w_bw_range[0]), min(self._FPGA_LIMITS["weights_bw"][1], w_bw_range[1]))
-            n_bw_range = (max(low_bw, n_bw_range[0]), min(self._FPGA_LIMITS["neurons_bw"][1], n_bw_range[1]))
-            f_dec_range = (max(1, f_dec_range[0]), min(self._FPGA_LIMITS["fp_dec"][1], f_dec_range[1]))
-
+            # Ensure valid ranges và trả về định dạng dict {"min", "max"} để khớp với _parse_opt_config
             bounds[ln] = {
-                'weights_bw': w_bw_range,
-                'neurons_bw': n_bw_range,
-                'fp_dec': f_dec_range,
+                'weights_bw': {"min": max(low_bw, w_bw_range[0]), "max": min(self._FPGA_LIMITS["weights_bw"][1], w_bw_range[1])},
+                'neurons_bw': {"min": max(low_bw, n_bw_range[0]), "max": min(self._FPGA_LIMITS["neurons_bw"][1], n_bw_range[1])},
+                'fp_dec':     {"min": max(1, f_dec_range[0]),     "max": min(self._FPGA_LIMITS["fp_dec"][1], f_dec_range[1])},
                 "priority": priority,
                 "mean_acc_loss_pp": mean_loss
             }

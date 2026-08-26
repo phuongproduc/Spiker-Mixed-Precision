@@ -28,11 +28,12 @@ class LIFneuronCU(VHDLblock):
         self.entity.port.add(name="restart", direction="in", port_type="std_logic")
         self.entity.port.add(name="exc", direction="in", port_type="std_logic")
         self.entity.port.add(name="inh", direction="in", port_type="std_logic")
-        self.entity.port.add(name="rec", direction="in", port_type="std_logic")   # thêm
+        self.entity.port.add(name="rec", direction="in", port_type="std_logic")
+        self.entity.port.add(name="bias", direction="in", port_type="std_logic") # <-- Tín hiệu kích hoạt Bias
         self.entity.port.add(name="exceed_v_th", direction="in", port_type="std_logic")
 
         # Outputs
-        self.entity.port.add(name="update_sel", direction="out", port_type="std_logic_vector(1 downto 0)")
+        self.entity.port.add(name="update_sel", direction="out", port_type="std_logic_vector(2 downto 0)") # Tăng lên 3-bit
         self.entity.port.add(name="add_or_sub", direction="out", port_type="std_logic")
         if self.reset == "fixed":
             self.entity.port.add(name="v_update", direction="out", port_type="std_logic")
@@ -89,10 +90,15 @@ class LIFneuronCU(VHDLblock):
         rec_check._if_.body.add("next_state <= rec_phase;")
         rec_check._else_.body.add(exc_check)
 
+        bias_check = If()
+        bias_check._if_.conditions.add("bias = '1'")
+        bias_check._if_.body.add("next_state <= bias_phase;")
+        bias_check._else_.body.add(rec_check)
+
         restart_check = If()
         restart_check._if_.conditions.add("restart = '1'")
         restart_check._if_.body.add("next_state <= init;")
-        restart_check._else_.body.add(rec_check)
+        restart_check._else_.body.add(bias_check)
 
         self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["idle"].body.add(restart_check)
 
@@ -120,6 +126,13 @@ class LIFneuronCU(VHDLblock):
         rec_check2._else_.body.add("next_state <= idle;")
         self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["rec_phase"].body.add(rec_check2)
 
+        # bias_phase (mới)
+        bias_check2 = If()
+        bias_check2._if_.conditions.add("bias = '1'")
+        bias_check2._if_.body.add("next_state <= bias_phase;")
+        bias_check2._else_.body.add("next_state <= idle;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["bias_phase"].body.add(bias_check2)
+
         # leak
         exc_inh_check = If()
         exc_inh_check._if_.conditions.add("exc = '1'")
@@ -141,7 +154,7 @@ class LIFneuronCU(VHDLblock):
         # Output evaluation
         self.architecture.processes.add("output_evaluation")
         self.architecture.processes["output_evaluation"].sensitivity_list.add("present_state")
-        self.architecture.processes["output_evaluation"].bodyHeader.add("update_sel <= \"01\";")
+        self.architecture.processes["output_evaluation"].bodyHeader.add("update_sel <= \"001\";") # Mặc định là Leak
         self.architecture.processes["output_evaluation"].bodyHeader.add("add_or_sub <= '0';")
         if self.reset == "fixed":
             self.architecture.processes["output_evaluation"].bodyHeader.add("v_update <= '1';")
@@ -161,26 +174,30 @@ class LIFneuronCU(VHDLblock):
         # init
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["init"].body.add("v_rst_n <= '0';")
         # excite
-        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["excite"].body.add("update_sel <= \"10\";")
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["excite"].body.add("update_sel <= \"010\";")
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["excite"].body.add("v_en <= '1';")
         # inhibit
-        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["inhibit"].body.add("update_sel <= \"11\";")   # in3
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["inhibit"].body.add("update_sel <= \"011\";")
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["inhibit"].body.add("v_en <= '1';")
-        # rec_phase (mới)
-        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["rec_phase"].body.add("update_sel <= \"11\";")
-        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["rec_phase"].body.add("add_or_sub <= '0';")  # cộng
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["inhibit"].body.add("add_or_sub <= '1';")
+        # rec_phase
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["rec_phase"].body.add("update_sel <= \"011\";")
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["rec_phase"].body.add("v_en <= '1';")
-        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["rec_phase"].body.add("out_spike <= '0';")
+        # bias_phase (Mới - in0)
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["bias_phase"].body.add("update_sel <= \"000\";")
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["bias_phase"].body.add("v_en <= '1';")
         # leak
-        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["leak"].body.add("update_sel <= \"01\";")
-        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["leak"].body.add("v_en <= '1';")
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["leak"].body.add("update_sel <= \"001\";")
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["leak"].body.add("add_or_sub <= '1';")
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["leak"].body.add("v_en <= '1';")
         # fire
         if self.reset == "fixed":
             self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["fire"].body.add("v_update <= '0';")
         elif self.reset == "subtractive":
-            self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["fire"].body.add("update_sel <= \"00\";")
+            self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["fire"].body.add("update_sel <= \"100\";") # in4 = v_th
             self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["fire"].body.add("add_or_sub <= '1';")
+
+        self.architecture.processes["output_evaluation"].case_list["present_state"].others.body.add("v_rst_n <= '0';")
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["fire"].body.add("v_en <= '1';")
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["fire"].body.add("out_spike <= '1';")
 

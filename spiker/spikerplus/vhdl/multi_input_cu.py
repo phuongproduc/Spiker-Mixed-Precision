@@ -47,6 +47,7 @@ class MultiInputCU(VHDLblock):
         self.entity.port.add(name="exc", direction="out", port_type="std_logic")
         self.entity.port.add(name="inh", direction="out", port_type="std_logic")
         self.entity.port.add(name="rec", direction="out", port_type="std_logic")  # thêm
+        self.entity.port.add(name="bias", direction="out", port_type="std_logic") # <-- Output mới kích hoạt bias của neuron
 
         self.entity.port.add(name="spike_sample", direction="out", port_type="std_logic")
         self.entity.port.add(name="spike_rst_n", direction="out", port_type="std_logic")
@@ -112,7 +113,17 @@ class MultiInputCU(VHDLblock):
         # init
         self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["init"].body.add("next_state <= idle;")
 
-        # sample
+        # sample -> bias_wait
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["sample"].body.add("next_state <= bias_wait;")
+
+        # bias_wait
+        bw_check = If()
+        bw_check._if_.conditions.add("neurons_ready = '1'")
+        bw_check._if_.body.add("next_state <= bias_update;")
+        bw_check._else_.body.add("next_state <= bias_wait;")
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["bias_wait"].body.add(bw_check)
+
+        # bias_update (Sau khi cộng Bias xong mới kiểm tra Spike)
         # Xác định kênh nào có spike: ưu tiên exc -> inh -> rec
         sample_body = If()
         sample_body._if_.conditions.add("exc_yes = '1'")
@@ -128,7 +139,7 @@ class MultiInputCU(VHDLblock):
         # nếu inh có spike, kiểm tra rec
         if_inh_rec = If()
         if_inh_rec._if_.conditions.add("rec_yes = '1'")
-        if_inh_rec._if_.body.add("next_state <= inh_rec_wait;")   # trạng thái mới
+        if_inh_rec._if_.body.add("next_state <= inh_rec_wait;")
         if_inh_rec._else_.body.add("next_state <= inh_wait;")
         if_inh._if_.body.add(if_inh_rec)
         # nếu không có inh
@@ -138,7 +149,7 @@ class MultiInputCU(VHDLblock):
         if_rec_only._else_.body.add("next_state <= idle;")
         if_inh._else_.body.add(if_rec_only)
         sample_body._else_.body.add(if_inh)
-        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["sample"].body.add(sample_body)
+        self.architecture.processes["state_evaluation"].case_list["present_state"].when_list["bias_update"].body.add(sample_body)
 
         # --- Các trạng thái cho rec ---
         # rec_wait
@@ -247,8 +258,8 @@ class MultiInputCU(VHDLblock):
         defaults = [
             "exc_cnt_en <= '0';", "exc_cnt_rst_n <= '0';",
             "inh_cnt_en <= '0';", "inh_cnt_rst_n <= '0';",
-            "rec_cnt_en <= '0';", "rec_cnt_rst_n <= '0';",  # thêm
-            "exc <= '0';", "inh <= '0';", "rec <= '0';",    # thêm rec
+            "rec_cnt_en <= '0';", "rec_cnt_rst_n <= '0';",
+            "exc <= '0';", "inh <= '0';", "rec <= '0';", "bias <= '0';",
             "spike_sample <= '0';", "spike_rst_n <= '1';",
             "neuron_restart <= '0';", "ready <= '0';"
         ]
@@ -284,6 +295,12 @@ class MultiInputCU(VHDLblock):
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["sample"].body.add("rec <= '1';")
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["sample"].body.add("spike_sample <= '1';")
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["sample"].body.add("ready <= '0';")
+
+        # --- bias_wait ---
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["bias_wait"].body.add("ready <= '0';")
+
+        # --- bias_update ---
+        self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["bias_update"].body.add("bias <= '1';")
 
         # --- exc_inh_wait ---
         self.architecture.processes["output_evaluation"].case_list["present_state"].when_list["exc_inh_wait"].body.add("ready <= '0';")

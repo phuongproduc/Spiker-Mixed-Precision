@@ -90,6 +90,7 @@ class MultiInput(VHDLblock):
         self.entity.port.add(name="exc_spike", direction="out", port_type="std_logic")
         self.entity.port.add(name="inh_spike", direction="out", port_type="std_logic")
         self.entity.port.add(name="rec_spike", direction="out", port_type="std_logic")
+        self.entity.port.add(name="bias", direction="out", port_type="std_logic") # <-- Port mới
 
         # Internal signals
         sigs = [
@@ -199,6 +200,7 @@ class MultiInput(VHDLblock):
         self.architecture.instances["control_unit"].p_map.add("spike_rst_n", "spike_rst_n")
         self.architecture.instances["control_unit"].p_map.add("neuron_restart", "neuron_restart")
         self.architecture.instances["control_unit"].p_map.add("ready", "ready")
+        self.architecture.instances["control_unit"].p_map.add("bias", "bias") # <-- Kết nối
 
         # Remove auto-mapped ports that have no corresponding signal
         # when inhibitory/recurrent inputs are absent (ports not declared)

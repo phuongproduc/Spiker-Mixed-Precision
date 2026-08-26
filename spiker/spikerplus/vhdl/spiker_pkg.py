@@ -15,7 +15,8 @@ class SpikerPackage(Package):
         self.pkg_dec.type_list["neuron_states"].add("inhibit")
         self.pkg_dec.type_list["neuron_states"].add("fire")
         self.pkg_dec.type_list["neuron_states"].add("leak")
-        self.pkg_dec.type_list["neuron_states"].add("rec_phase")   # <-- thêm
+        self.pkg_dec.type_list["neuron_states"].add("rec_phase")
+        self.pkg_dec.type_list["neuron_states"].add("bias_phase") # <-- Trạng thái mới cho Bias
 
         self.pkg_dec.type_list.add("mi_states", "Enumeration")
         self.pkg_dec.type_list["mi_states"].add("reset")
@@ -24,6 +25,8 @@ class SpikerPackage(Package):
         self.pkg_dec.type_list["mi_states"].add("init_wait")
         self.pkg_dec.type_list["mi_states"].add("init")
         self.pkg_dec.type_list["mi_states"].add("sample")
+        self.pkg_dec.type_list["mi_states"].add("bias_wait")   # <-- Mới
+        self.pkg_dec.type_list["mi_states"].add("bias_update") # <-- Mới
         self.pkg_dec.type_list["mi_states"].add("exc_inh_wait")
         self.pkg_dec.type_list["mi_states"].add("exc_update_full")
         self.pkg_dec.type_list["mi_states"].add("inh_wait_full")
