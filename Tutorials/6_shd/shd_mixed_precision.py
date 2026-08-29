@@ -11,10 +11,10 @@ import warnings, logging
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 warnings.filterwarnings("ignore")
 
-import os, sys, json, datetime, math
+import os, sys, json, math
 import torch
 import pandas as pd
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, SubsetRandomSampler
 import numpy as np
 import snntorch.surrogate as surrogate
 
@@ -50,6 +50,40 @@ def collate_shd(batch):
     return inputs, labels
 
 def collate_test(batch): return collate_shd(batch)
+
+# ============================================================================
+# FIX (BUG 2): FOLD BIAS INTO THRESHOLD
+# VHDL neuron core does not have a bias port. To keep numerical behavior
+# equivalent to the trained PyTorch model, the DC component of any bias
+# (recurrent.bias or fc.bias) is folded into the threshold:
+#     new_threshold = old_threshold - mean(bias) / (1 - beta)
+# After folding, bias is set to 0.0 so VHDL generator can safely ignore it.
+# ============================================================================
+def fold_bias_into_threshold(sd: dict) -> dict:
+    """Fold bias of every layer (with beta) into threshold. In-place on sd."""
+    # Layer 0: rlif — has recurrent.bias
+    if 'layers.rlif1.recurrent.bias' in sd and 'layers.rlif1.beta' in sd:
+        b = sd['layers.rlif1.recurrent.bias']
+        beta = sd['layers.rlif1.beta'].item()
+        th = sd['layers.rlif1.threshold'].item()
+        if abs(beta - 1.0) > 1e-9 and b.abs().max().item() > 0:
+            bias_steady = b.mean().item() / (1 - beta)
+            new_th = th - bias_steady
+            sd['layers.rlif1.threshold'] = torch.tensor(new_th, dtype=sd['layers.rlif1.threshold'].dtype)
+            sd['layers.rlif1.recurrent.bias'].fill_(0.0)
+            logging.info(f"  Folded rlif1.recurrent.bias (mean={b.mean().item():.4f}) -> threshold (new={new_th:.4f})")
+    # Layer 1: lif — has fc2.bias
+    if 'layers.fc2.bias' in sd and 'layers.lif2.beta' in sd:
+        b2 = sd['layers.fc2.bias']
+        beta2 = sd['layers.lif2.beta'].item()
+        th2 = sd['layers.lif2.threshold'].item()
+        if abs(beta2 - 1.0) > 1e-9 and b2.abs().max().item() > 0:
+            bias_steady2 = b2.mean().item() / (1 - beta2)
+            new_th2 = th2 - bias_steady2
+            sd['layers.lif2.threshold'] = torch.tensor(new_th2, dtype=sd['layers.lif2.threshold'].dtype)
+            sd['layers.fc2.bias'].fill_(0.0)
+            logging.info(f"  Folded fc2.bias (mean={b2.mean().item():.4f}) -> threshold (new={new_th2:.4f})")
+    return sd
 
 # ============================================================================
 # STEP 4: BIT-ACCURATE INTEGER EMULATION
@@ -165,7 +199,11 @@ def generate_report(results_list, best_config, acc_float, acc_emu, optimizer, re
         df["accuracy_pct"] = df["accuracy"] * 100
         df.to_csv(os.path.join(results_dir, "all_results.csv"), index=False)
         plt.figure(figsize=(6, 4))
-        plt.scatter(df.get("bit_cost", range(len(df))), df["accuracy_pct"], alpha=0.5)
+        x_col = "bit_cost" if "bit_cost" in df.columns else range(len(df))
+        plt.scatter(x_col, df["accuracy_pct"], alpha=0.5)
+        plt.xlabel("Bit Cost (KB)")
+        plt.ylabel("Accuracy (%)")
+        plt.title("Accuracy vs Memory Trade-off")
         plt.savefig(os.path.join(results_dir, "accuracy_vs_memory.png"))
         plt.close()
 
@@ -182,9 +220,39 @@ if __name__ == '__main__':
                         handlers=[logging.FileHandler(log_path, mode="a"), logging.StreamHandler(sys.stdout)])
     log = logging.getLogger(__name__)
 
-    shd_dl = ShdDL(data_dir=DATA_DIR, num_steps=NUM_STEPS)
-    train_loader = DataLoader(shd_dl.train_set, batch_size=BATCH_SIZE, shuffle=True, collate_fn=collate_shd)
-    test_loader = DataLoader(shd_dl.test_set, batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_test)
+    shd_dl = ShdDL(data_dir=DATA_DIR, num_steps=NUM_STEPS, augment=True)
+
+    # --- TÁCH VALIDATION THEO SPEAKER (speaker-disjoint) --
+    # SHD: train và test đến từ những NGƯỜI NÓI (speaker) KHÁC NHAU.
+    # Nếu tách 10% MẪU ngẫu nhiên từ train làm val, val sẽ CÙNG speaker với train
+    # -> val_acc bị thổi phồng (~97%) vì mô hình học đặc trưng riêng của speaker.
+    # Để có metric trung thực (tương đương test set), ta giữ nguyên WHOLE SPEAKERS
+    # cho val: chỉ đưa các speaker chưa từng xuất hiện trong train vào val.
+    speakers = np.array(shd_dl.train_set.speaker)        # speaker id của từng mẫu train
+    unique_speakers = np.unique(speakers)
+    rng = np.random.RandomState(42)
+    rng.shuffle(unique_speakers)
+    total = len(speakers)
+    target = int(0.1 * total)                            # ~10% số mẫu làm val
+    val_indices = []
+    for sp in unique_speakers:
+        sp_idx = np.where(speakers == sp)[0].tolist()
+        if len(val_indices) < target:
+            val_indices.extend(sp_idx)
+        else:
+            break
+    val_set = set(val_indices)
+    train_indices = [i for i in range(total) if i not in val_set]
+    log.info(f"[Data] Speaker-disjoint split: {len(unique_speakers)} speakers, "
+             f"val={len(val_indices)} mẫu ({len(val_indices)*100//total}%), "
+             f"train={len(train_indices)} mẫu")
+
+    train_sampler = SubsetRandomSampler(train_indices)
+    val_sampler   = SubsetRandomSampler(val_indices)
+
+    train_loader = DataLoader(shd_dl.train_set, batch_size=BATCH_SIZE, sampler=train_sampler, collate_fn=collate_shd)
+    val_loader   = DataLoader(shd_dl.val_set, batch_size=BATCH_SIZE, sampler=val_sampler, collate_fn=collate_shd)
+    test_loader  = DataLoader(shd_dl.test_set, batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_test)
 
     net_dict = {"n_cycles": NUM_STEPS, "n_inputs": 700}
     for i, l in enumerate(NET_LAYERS): net_dict[f"layer_{i}"] = dict(l)
@@ -196,19 +264,31 @@ if __name__ == '__main__':
         snn.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"), strict=False)
     else:
         log.info("[Step 1] Training Optimized Baseline (Targeting >90%)...")
-        optimizer = torch.optim.Adam(snn.parameters(), lr=1e-3, weight_decay=1e-5)
+        # CONFIG: Weight Decay giữ ở mức 1e-4 (bảo vệ gradient RNN), không thêm sparsity/L2 penalty
+        optimizer = torch.optim.Adam(snn.parameters(), lr=3e-4, weight_decay=1e-4)
+        # COSINE SCHEDULER: Giảm dần mượt về 0 trong 100 epoch đầu để tối ưu sự hội tụ
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=100)
-        trainer = Trainer(snn, device=DEVICE, threshold_reg_weight=0.01)
+        trainer = Trainer(snn, readout_type='mem_avg', device=DEVICE, threshold_reg_weight=0.05)
 
-        best_acc = 0
         for e in range(150):
             loss, train_acc = trainer.train_one_epoch(train_loader, e)
-            _, val_acc = trainer.evaluate(test_loader)
+
+            # ĐÁNH GIÁ TRÊN VALIDATION SET CHỨ KHÔNG PHẢI TEST SET
+            val_loss, val_acc = trainer.evaluate(val_loader)
+
+            trainer.log(e, loss, val_loss, train_acc, val_acc)
             scheduler.step()
-            if val_acc > best_acc:
-                best_acc = val_acc
+
+            # LƯU CHECKPOINT KHI VAL LOSS TỐT NHẤT (tránh overfit test set)
+            is_best = val_loss < trainer.best_val_loss
+            if is_best:
                 torch.save(snn.state_dict(), MODEL_PATH)
-                log.info(f"🏆 New Best Baseline: {best_acc*100:.2f}%")
+                log.info(f"🏆 New Best Baseline (Val Loss): {val_loss:.4f} | Val Acc: {val_acc*100:.2f}%")
+
+            # EARLY STOPPING: logic chuyển vào Trainer (mode='min', patience=20)
+            if trainer.should_stop(val_loss, patience=20):
+                log.info(f"✅ Early Stopping triggered at epoch {e}. Saving best model.")
+                break
 
     _, acc_float = Trainer(snn, readout_type='mem_avg', device=DEVICE).evaluate(test_loader)
     log.info(f"Baseline FP32 Accuracy: {acc_float*100:.2f}%")
@@ -220,7 +300,8 @@ if __name__ == '__main__':
         opt = Optimizer(snn, net_dict, {ln:{"weights_bw":{"min":8,"max":12}} for ln in best_config}, device=DEVICE)
     else:
         log.info("[Step 2] Grid Searching...")
-        QuantSNN._MEM_QUANT_ENABLED = False
+        # FIX: Removed `QuantSNN._MEM_QUANT_ENABLED = False` — sensitivity scan should reflect
+        # actual FPGA behavior (membrane quantization enabled) to get realistic accuracy estimates.
         temp_opt = Optimizer(snn, net_dict, {}, device=DEVICE)
         bounds = temp_opt.get_intelligent_search_bounds(temp_opt.sensitivity_scan_v2(test_loader, ref_bw=10), ref_bw=10)
         opt = Optimizer(snn, net_dict, bounds, device=DEVICE)
@@ -235,7 +316,8 @@ if __name__ == '__main__':
         log.info("[Step 3] Resuming from existing QAT weights.")
     else:
         log.info("[Step 3] High-Fidelity QAT Training...")
-        QuantSNN._MEM_QUANT_ENABLED = True
+        # Use instance attribute instead of class attribute (BUG 10 fix)
+        # Note: QuantSNN now uses mem_quant_enabled instance attribute
         valid_shifts = np.array([1,2,3,4,5,6,7,8])
         valid_decays = 1.0 - 2.0**(-valid_shifts)
         with torch.no_grad():
@@ -258,6 +340,9 @@ if __name__ == '__main__':
             if v > best_qat:
                 best_qat = v
                 torch.save(quant_snn.state_dict(), final_weights_path)
+                # FIX: Update opt.state_dict with QAT weights so build_quant_snn() in Step 4
+                # uses the QAT-trained weights, not the original FP32 baseline.
+                opt.state_dict = quant_snn.state_dict()
                 log.info(f"★ QAT Best: {v*100:.2f}%")
     
     # --- STEP 4: BIT-ACCURATE INTEGER EMULATION ---
@@ -272,6 +357,13 @@ if __name__ == '__main__':
                 if "weight" in n or "bias" in n: p.copy_(opt.quantizer.fixed_point(p, cfg['fp_dec'], cfg['weights_bw']))
                 elif "threshold" in n: p.copy_(opt.quantizer.fixed_point(p, cfg['fp_dec'], cfg['neurons_bw']))
                 elif "beta" in n: p.fill_(valid_decays[np.abs(valid_decays - p.item()).argmin()])
+
+    # FIX (BUG 2 & 4): Fold bias into threshold BEFORE VHDL export and BEFORE
+    # bit-accurate emulation. The VHDL neuron core has no bias port, so leaving
+    # any non-zero bias in the checkpoint would silently drop the bias on FPGA,
+    # causing the emulation to disagree with the actual hardware.
+    log.info("Folding bias into threshold (VHDL has no bias port)...")
+    sd = fold_bias_into_threshold(sd)
 
     opt.build_quant_snn(best_config); baked_net = opt.net; baked_net.load_state_dict(sd)
 

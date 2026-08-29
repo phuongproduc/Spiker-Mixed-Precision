@@ -24,6 +24,11 @@ class Trainer:
         self.sparsity_weight = 0.0
         self.current_epoch = 0
 
+        # Early-stopping state (theo dõi val_loss, mode='min')
+        self.best_val_loss = float('inf')
+        self.epochs_no_improve = 0
+        self.patience = 20
+
         self.optimizer = optimizer if optimizer is not None else torch.optim.Adam(
             self.net.parameters(), lr=5e-4, betas=(0.9, 0.999), weight_decay=1e-4
         )
@@ -144,6 +149,21 @@ class Trainer:
         log_msg += f" train_loss={train_loss:.4f} val_loss={val_loss:.4f}"
         log_msg += f" train_acc={train_acc*100:.2f}% val_acc={val_acc*100:.2f}%"
         logging.info(log_msg)
+
+    def should_stop(self, val_loss, patience=20):
+        """Early stopping theo val_loss (mode='min').
+
+        Cập nhật self.best_val_loss và đếm số epoch không cải thiện.
+        Trả về True nếu đã đủ `patience` epoch liên tiếp không giảm val_loss.
+        """
+        if patience is not None:
+            self.patience = patience
+        if val_loss < self.best_val_loss:
+            self.best_val_loss = val_loss
+            self.epochs_no_improve = 0
+        else:
+            self.epochs_no_improve += 1
+        return self.epochs_no_improve >= self.patience
 
     def store(self, out_dir, out_file=None):
         os.makedirs(out_dir, exist_ok=True)

@@ -3,7 +3,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
-from tabulate import tabulate
 from .net_builder import SNN, NetBuilder
 from .trainer import Trainer
 
@@ -54,8 +53,8 @@ class Quantizer:
             v = value.clone()
             v[v > hi] = hi
             v[v < lo] = lo
-            return v.float()
-        return np.clip(value, lo, hi).astype(float)
+            return v  # Return float as-is
+        return np.clip(value, lo, hi).astype(np.int64)  # Return int64 for numpy input
 
 
 class QuantizedLinear(nn.Module):
@@ -93,12 +92,13 @@ class QuantizedLinear(nn.Module):
 
 class QuantSNN(SNN):
     # 🔧 ENABLED — Mô phỏng chính xác hành vi của FPGA (mọi trạng thái đều là số nguyên/fixed-point)
-    _MEM_QUANT_ENABLED = True
+    # Changed from class attribute to instance attribute (BUG 10 fix) to avoid cross-instance interference
 
     def __init__(self, net_dict, layer_configs, stochastic=False):
         super().__init__(net_dict)
         self.layer_configs = layer_configs
         self.quantizer = Quantizer(stochastic=stochastic)
+        self.mem_quant_enabled = True  # Instance attribute instead of class attribute
         # KHÔNG wrap ở đây! Wrap sau khi load_state_dict() trong build_quant_snn
 
     def _get_layer_key(self, layer_name):
@@ -168,7 +168,7 @@ class QuantSNN(SNN):
         # 🔧 OPTION A DISABLED — để benchmark chính xác impact của weight PTQ
         # Chỉ tắt trong QAT/training để tránh noise tích lũy qua 200 timestep.
         # Khi deploy VHDL thực tế, hãy quay lại ENABLE và dùng fp_dec phù hợp.
-        if not self._MEM_QUANT_ENABLED:
+        if not self.mem_quant_enabled:
             return
 
         if layer not in self.mem or "fc" in layer or "drop" in layer:
@@ -710,6 +710,9 @@ class Optimizer(Trainer, NetBuilder):
                 continue
             cfg = layer_configs[ln]
             if "weight" in key:
+                quant_sd[key] = self.quantizer.fixed_point(tensor, cfg["fp_dec"], cfg["weights_bw"])
+            elif "bias" in key:
+                # FIX: Quantize bias with same scale as weights to match forward() scaling
                 quant_sd[key] = self.quantizer.fixed_point(tensor, cfg["fp_dec"], cfg["weights_bw"])
             elif "threshold" in key:
                 t_bw = cfg.get("threshold_bw", cfg["neurons_bw"])
