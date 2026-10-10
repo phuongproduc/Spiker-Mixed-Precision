@@ -14,7 +14,8 @@ warnings.filterwarnings("ignore")
 import os, sys, json, math
 import torch
 import pandas as pd
-from torch.utils.data import DataLoader, SubsetRandomSampler
+from typing import cast
+from torch.utils.data import DataLoader, Dataset, SubsetRandomSampler
 import numpy as np
 import snntorch.surrogate as surrogate
 
@@ -36,7 +37,7 @@ VHDL_OUT_DIR = os.path.join(RESULTS_DIR, "SpikerSHD_VHDL")
 DEVICE      = 'cpu'
 
 NET_LAYERS = [
-    {"neuron_model": "rlif", "n_neurons": 512, "alpha": 0.9, "learn_alpha": False,
+    {"neuron_model": "rlif", "n_neurons": 256, "alpha": 0.9, "learn_alpha": False,
      "beta": 0.9295, "learn_beta": True, "threshold": 0.7127, "learn_threshold": True,
      "reset_mechanism": "subtract"},
     {"neuron_model": "lif", "n_neurons": 20, "beta": 0.9942, "learn_beta": True,
@@ -114,8 +115,10 @@ def run_integer_emulation(dataloader, state_dict, net_dict, config):
             # Threshold phải được scale theo mem_fp của neuron đó
             int_params[name] = int(round(val * (2**mem_fp)))
         elif "beta" in name:
-            shift = int(round(-math.log2(1 - param.item())))
-            int_params[name] = shift
+            # Khớp VhdlGenerator.pow2_shift: k = int(abs(log2(1-beta))), clamp
+            # khi 1-beta <= 0 (beta >= 1 do QAT) để tránh math domain error.
+            value = 1.0 - param.item()
+            int_params[name] = 0 if value <= 0 else int(abs(math.log2(value)))
 
     correct = 0
     total = 0
@@ -144,8 +147,15 @@ def run_integer_emulation(dataloader, state_dict, net_dict, config):
 
             for t in range(spikes_in.shape[0]):
                 # --- LEAK PHASE ---
-                mem_l0 -= (mem_l0 >> int_params['layers.rlif1.beta'])
-                mem_l1 -= (mem_l1 >> int_params['layers.lif2.beta'])
+                # k == 0 (beta == 1.0) => hardware bỏ qua leak (QuantSNN._hw_forward
+                # chỉ leak khi k > 0). Nếu không guard, (mem >> 0) == mem khiến
+                # "mem -= mem" xóa sạch membrane mỗi bước -> L1 sụp accuracy.
+                k0 = int_params['layers.rlif1.beta']
+                k1 = int_params['layers.lif2.beta']
+                if k0 > 0:
+                    mem_l0 -= (mem_l0 >> k0)
+                if k1 > 0:
+                    mem_l1 -= (mem_l1 >> k1)
 
                 # --- INPUT & RECURRENT PHASE ---
                 # Tính toán input/recurrent (đang ở scale fp_dec)
@@ -163,7 +173,8 @@ def run_integer_emulation(dataloader, state_dict, net_dict, config):
 
                 # --- FIRE & RESET PHASE ---
                 th0 = int_params['layers.rlif1.threshold']
-                spk0 = (mem_l0 >= th0).astype(np.int64)
+                # Fire khi mem > threshold (khớp QuantSNN._hw_forward và VHDL).
+                spk0 = (mem_l0 > th0).astype(np.int64)
                 mem_l0 -= spk0 * th0
 
                 # --- LAYER 1 INPUT ---
@@ -185,7 +196,7 @@ def run_integer_emulation(dataloader, state_dict, net_dict, config):
             total += batch_size
 
     acc = correct / total
-    logging.info(f"➡ Bit-Accurate Integer Accuracy: {acc*100:.2f}%")
+    logging.info(f"[>] Bit-Accurate Integer Accuracy: {acc*100:.2f}%")
     return acc
 
 def generate_report(results_list, best_config, acc_float, acc_emu, optimizer, results_dir):
@@ -237,7 +248,9 @@ if __name__ == '__main__':
     val_indices = []
     for sp in unique_speakers:
         sp_idx = np.where(speakers == sp)[0].tolist()
-        if len(val_indices) < target:
+        # Chỉ thêm speaker nếu CHƯA đủ target (tránh tràn ngưỡng do mỗi speaker
+        # có số mẫu khác nhau). Nếu 1 speaker đã vượt target mà val rỗng thì vẫn thêm.
+        if not val_indices or len(val_indices) + len(sp_idx) <= target:
             val_indices.extend(sp_idx)
         else:
             break
@@ -250,11 +263,11 @@ if __name__ == '__main__':
     train_sampler = SubsetRandomSampler(train_indices)
     val_sampler   = SubsetRandomSampler(val_indices)
 
-    train_loader = DataLoader(shd_dl.train_set, batch_size=BATCH_SIZE, sampler=train_sampler, collate_fn=collate_shd)
-    val_loader   = DataLoader(shd_dl.val_set, batch_size=BATCH_SIZE, sampler=val_sampler, collate_fn=collate_shd)
-    test_loader  = DataLoader(shd_dl.test_set, batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_test)
+    train_loader = DataLoader(cast(Dataset, shd_dl.train_set), batch_size=BATCH_SIZE, sampler=train_sampler, collate_fn=collate_shd)
+    val_loader   = DataLoader(cast(Dataset, shd_dl.val_set), batch_size=BATCH_SIZE, sampler=val_sampler, collate_fn=collate_shd)
+    test_loader  = DataLoader(cast(Dataset, shd_dl.test_set), batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_test)
 
-    net_dict = {"n_cycles": NUM_STEPS, "n_inputs": 700}
+    net_dict: dict = {"n_cycles": NUM_STEPS, "n_inputs": 700}
     for i, l in enumerate(NET_LAYERS): net_dict[f"layer_{i}"] = dict(l)
     snn = NetBuilder(net_dict).build()
 
@@ -283,11 +296,11 @@ if __name__ == '__main__':
             is_best = val_loss < trainer.best_val_loss
             if is_best:
                 torch.save(snn.state_dict(), MODEL_PATH)
-                log.info(f"🏆 New Best Baseline (Val Loss): {val_loss:.4f} | Val Acc: {val_acc*100:.2f}%")
+                log.info(f"[BEST] New Best Baseline (Val Loss): {val_loss:.4f} | Val Acc: {val_acc*100:.2f}%")
 
             # EARLY STOPPING: logic chuyển vào Trainer (mode='min', patience=20)
             if trainer.should_stop(val_loss, patience=20):
-                log.info(f"✅ Early Stopping triggered at epoch {e}. Saving best model.")
+                log.info(f"[STOP] Early Stopping triggered at epoch {e}. Saving best model.")
                 break
 
     _, acc_float = Trainer(snn, readout_type='mem_avg', device=DEVICE).evaluate(test_loader)
@@ -303,9 +316,9 @@ if __name__ == '__main__':
         # FIX: Removed `QuantSNN._MEM_QUANT_ENABLED = False` — sensitivity scan should reflect
         # actual FPGA behavior (membrane quantization enabled) to get realistic accuracy estimates.
         temp_opt = Optimizer(snn, net_dict, {}, device=DEVICE)
-        bounds = temp_opt.get_intelligent_search_bounds(temp_opt.sensitivity_scan_v2(test_loader, ref_bw=10), ref_bw=10)
+        bounds = temp_opt.get_intelligent_search_bounds(temp_opt.sensitivity_scan_v2(val_loader, ref_bw=10), ref_bw=10)
         opt = Optimizer(snn, net_dict, bounds, device=DEVICE)
-        opt.optimize(test_loader, max_combos=1024)
+        opt.optimize(val_loader, max_combos=1024)
         best_config = opt.best_config
         with open(config_path, "w") as f: json.dump(best_config, f, indent=4)
     log.info(f"Best Config: {json.dumps(best_config, indent=2)}")
@@ -335,7 +348,7 @@ if __name__ == '__main__':
         best_qat = 0
         for e in range(80):
             trainer_qat.train_one_epoch(train_loader, e)
-            _, v = trainer_qat.evaluate(test_loader)
+            _, v = trainer_qat.evaluate(val_loader)
             scheduler_qat.step()
             if v > best_qat:
                 best_qat = v
@@ -343,34 +356,48 @@ if __name__ == '__main__':
                 # FIX: Update opt.state_dict with QAT weights so build_quant_snn() in Step 4
                 # uses the QAT-trained weights, not the original FP32 baseline.
                 opt.state_dict = quant_snn.state_dict()
-                log.info(f"★ QAT Best: {v*100:.2f}%")
+                log.info(f"[QAT] Best: {v*100:.2f}%")
     
     # --- STEP 4: BIT-ACCURATE INTEGER EMULATION ---
     log.info("[Step 4] Baking parameters & Emulation...")
     sd = torch.load(final_weights_path, map_location="cpu")
-    valid_decays = 1.0 - 2.0**(-np.array([1,2,3,4,5,6,7,8]))
     with torch.no_grad():
         for n, p in sd.items():
             ln = _layer_key(n)
-            if ln in best_config:
+            if best_config is not None and ln in best_config:
                 cfg = best_config[ln]
-                if "weight" in n or "bias" in n: p.copy_(opt.quantizer.fixed_point(p, cfg['fp_dec'], cfg['weights_bw']))
-                elif "threshold" in n: p.copy_(opt.quantizer.fixed_point(p, cfg['fp_dec'], cfg['neurons_bw']))
-                elif "beta" in n: p.fill_(valid_decays[np.abs(valid_decays - p.item()).argmin()])
+                mem_fp = max(1, cfg['neurons_bw'] - 1 - 5)
+                if "weight" in n or "bias" in n:
+                    p.copy_(opt.quantizer.fixed_point(p, cfg['fp_dec'], cfg['weights_bw']))
+                elif "threshold" in n:
+                    # Threshold PHẢI ở scale mem_fp để khớp emulation và VHDL
+                    # (trước đây bake ở fp_dec → lệch điểm fire).
+                    p.copy_(opt.quantizer.fixed_point(p, mem_fp, cfg['neurons_bw']))
+                elif "beta" in n:
+                    # Snap beta về PoT 1-2^-k GIỐNG HỆT VhdlGenerator.pow2_shift
+                    # (floor), thay vì argmin(valid_decays) vốn cho kết quả khác.
+                    value = 1.0 - p.item()
+                    k = 0 if value <= 0 else int(abs(math.log2(value)))
+                    p.fill_(1.0 - 2.0 ** (-k))
+    # Lưu bản đã bake để lần chạy sau (resume) và các công cụ chẩn đoán
+    # (compare_3_paths.py) đọc đúng giá trị phần cứng, không phải beta thô.
+    torch.save(sd, final_weights_path)
 
-    # FIX (BUG 2 & 4): Fold bias into threshold BEFORE VHDL export and BEFORE
-    # bit-accurate emulation. The VHDL neuron core has no bias port, so leaving
-    # any non-zero bias in the checkpoint would silently drop the bias on FPGA,
-    # causing the emulation to disagree with the actual hardware.
-    log.info("Folding bias into threshold (VHDL has no bias port)...")
-    sd = fold_bias_into_threshold(sd)
+    # KHÔNG fold bias vào threshold nữa.
+    # - VHDL CÓ cổng bias: VhdlGenerator.extract_fb_bias đọc recurrent.bias và
+    #   truyền w_rec_bias xuống Layer/hardware, và run_integer_emulation cũng
+    #   dùng recurrent.bias. Nên comment "VHDL has no bias port" đã lỗi thời.
+    # - fold_bias_into_threshold cũ dùng b.mean() rồi gán vào threshold scalar →
+    #   phá hỏng bias riêng của từng neuron (không thể biểu diễn per-neuron
+    #   bằng một threshold scalar).
+    # Giữ nguyên bias để QuantSNN / emulation / VHDL cùng dùng.
 
     opt.build_quant_snn(best_config); baked_net = opt.net; baked_net.load_state_dict(sd)
 
     # Evaluate baked_net (QuantSNN) to verify sd and config
     log.info("Verifying Baked QuantSNN accuracy...")
     _, acc_baked = Trainer(baked_net, readout_type='mem_avg', device=DEVICE).evaluate(test_loader)
-    log.info(f"➡ Baked QuantSNN Accuracy: {acc_baked*100:.2f}%")
+    log.info(f"[>] Baked QuantSNN Accuracy: {acc_baked*100:.2f}%")
 
     # Run Bit-Accurate Emulation
     acc_emu = run_integer_emulation(test_loader, sd, net_dict, best_config)

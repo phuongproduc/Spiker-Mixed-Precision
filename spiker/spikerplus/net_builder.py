@@ -115,7 +115,7 @@ class SNN(nn.Module):
 						reset_mechanism = net_dict[key]["reset_mechanism"],
 						spike_grad      = snn.surrogate.fast_sigmoid(slope=25)
 					)
-					# Override recurrent Linear: bias=True dể khớp VHDL (không hỗ trợ bias)
+					# Override recurrent Linear: bias=True dể khớp VHDL (VHDL có cổng rec_bias)
 					n_rec = net_dict[key]["n_neurons"]
 					self.layers[name].recurrent = nn.Linear(n_rec, n_rec, bias=True)
 

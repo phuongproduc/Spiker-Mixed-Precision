@@ -62,7 +62,10 @@ class Layer(VHDLblock):
         self.w_inh      = w_inh
         self.w_rec      = w_rec
         self.w_rec_bias   = w_rec_bias
-        self.v_th       = fixed_point_array(v_th, bitwidth, fp_decimals)
+        # v_th đã được VhdlGenerator.init_layer lượng tử ở scale mem_fp
+        # (fixed_point_array(..., mem_fp, signed)). Quantize lại ở đây với
+        # fp_decimals sẽ nhân thêm 2^fp_dec → bão hoà về bit-limit.
+        self.v_th       = np.asarray(v_th, dtype=np.int64)
 
         self.functional     = functional
 

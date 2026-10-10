@@ -53,6 +53,7 @@ class Trainer:
             self.current_epoch = epoch
         self.net.train()
         accuracy = 0
+        total_loss = 0.0
         pbar = tqdm(enumerate(dataloader), total=len(dataloader), desc="Training", colour="green")
         for batch_idx, (data, labels) in pbar:
             data = self._prepare_inputs(data)
@@ -99,13 +100,15 @@ class Trainer:
             self.optimizer.step()
 
             accuracy += self.compute_accuracy(labels)
+            total_loss += loss_val.item()
             pbar.set_postfix({"Loss": f"{loss_val.item():.4f}"})
 
-        return loss_val.item(), accuracy.item() / (batch_idx + 1)
+        return total_loss / (batch_idx + 1), accuracy.item() / (batch_idx + 1)
 
     def evaluate(self, dataloader):
         self.net.eval()
         accuracy = 0
+        total_loss = 0.0
         pbar = tqdm(enumerate(dataloader), total=len(dataloader), desc="Validation", colour="green")
         with torch.no_grad():
             for batch_idx, (data, labels) in pbar:
@@ -115,8 +118,9 @@ class Trainer:
                 out_rec, targets = self.readout(labels)
                 loss_val = self.loss_fn(out_rec, targets)
                 accuracy += self.compute_accuracy(labels)
+                total_loss += loss_val.item()
                 pbar.set_postfix({"Loss": f"{loss_val.item():.4f}"})
-        return loss_val.item(), accuracy.item() / (batch_idx + 1)
+        return total_loss / (batch_idx + 1), accuracy.item() / (batch_idx + 1)
 
     def readout(self, labels):
         if "mem" in self.readout_type:

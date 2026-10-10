@@ -1,0 +1,368 @@
+Tôi đã đọc hết `Tutorials/6_shd/shd_mixed_precision.py`, `spiker/spikerplus/optimizer.py`, `net_builder.py` và `vhdl_generator.py`. Dưới đây là phân tích nguyên nhân (chưa sửa file nào).
+
+*** chú ý file gốc dự án chúng ta cần quan tâm là 6_shd_mixed_precision.py,file compare_3_paths.py chỉ là file chạy chuẩn đoán. kêts quả ở results_final_v5 là của 6_shd_mixed_precision.py
+***
+--Nếu dùng Sandbox Termial nhớ phần quan trọng dưới đây
+*** path: d/FPGA_SNN_PROJECT/Spiker-public
+lệnh kích hoạt môi trường :source .venv/bin/activate
+***
+
+## Luồng pipeline của file
+
+```mermaid
+flowchart TD
+    A[Step1 Baseline FP32] --> B[Step2 PTQ Grid Search]
+    B --> C[Step3 QAT + PoT]
+    C --> D[Step4 Baking + fold_bias]
+    D --> E[run_integer_emulation]
+    D --> F[VhdlGenerator]
+    E -. so khớp .-> F
+    D --> G[baked_net QuantSNN]
+    G -. so khớp .-> E
+    G -. so khớp .-> F
+```
+
+Có **4 đường tính toán song song** cùng biểu diễn một mạng:
+1. `snn` (FP32 gốc)
+2. `baked_net` = `QuantSNN` (sau khi bake `sd` + load_state_dict)
+3. `run_integer_emulation` (mô phỏng số nguyên bit-accurate, "Matches QuantSNN & VHDL")
+4. `VhdlGenerator` → VHDL
+
+Vấn đề "mắc" gần như chắc chắn nằm ở chỗ **3 đường (QuantSNN / emulation / VHDL) không thực sự khớp nhau**, dù comment trong code khẳng định ngược lại.
+
+## Nguyên nhân, xếp theo mức độ ảnh hưởng
+
+### 1. Quy đổi scale weight→membrane không nhất quán (nặng nhất)
+
+Ba nơi xử lý việc đưa `cur` (tích weight) về scale của membrane **theo ba cách khác nhau**:
+
+| Nơi | Cách làm |
+|---|---|
+| `QuantSNN.forward` (`optimizer.py:126-129`, `146`, `178`) | Cộng `cur` (real, scale 1) vào `mem` real, **rồi mới** round `mem` về `mem_fp`. Không hề shift. |
+| `run_integer_emulation` (`shd_mixed_precision.py:159,175`) | `mem += (cur >> (fp_dec - mem_fp))` — shift **số nguyên** (floor) trước khi cộng. |
+| `VhdlGenerator.init_layer` (`vhdl_generator.py:79`) | `weight_shift = max(0, fp_dec - mem_fp)` rồi truyền xuống hardware. |
+
+Hệ quả:
+- `QuantSNN` giữ full precision khi cộng, còn VHDL/emulation **mất bit thấp** trước khi cộng → QuantSNN luôn "đẹp" hơn hardware thật.
+- Ở VHDL shift bị `max(0, ...)`, còn ở emulation (`line 159/175`) **không** có `max(0, ...)`. Khi `fp_dec < mem_fp` (ví dụ `neurons_bw` lớn, `weights_bw` nhỏ), `fp_dec - mem_fp` **âm** → `numpy` right-shift với số âm cho kết quả sai/không xác định, trong khi VHDL shift = 0. Đây là lỗi cứng, không chỉ là sai số.
+
+### 2. Leak bằng `>>` không khớp `beta * mem`
+
+`run_integer_emulation:147-148`:
+```python
+mem_l0 -= (mem_l0 >> int_params['layers.rlif1.beta'])
+```
+Điều này chỉ bằng `beta*mem` với `beta = 1 - 2^-k` **khi mem ≥ 0** (và bỏ qua làm tròn). snnTorch tính `beta*mem` bằng float. Với mem âm (rất thường gặp do reset subtract + weight âm), `mem >> k` = floor về −∞, lệch so với phép nhân float → sai số tích lũy qua 200 timestep. `QuantSNN` thì tính leak bằng float (`optimizer.py:135`), nên emulation lệch khỏi cả QuantSNN lẫn snnTorch.
+
+### 3. Điều kiện fire `>=` vs `>`
+
+`run_integer_emulation:166` dùng `mem_l0 >= th0`. snnTorch `Leaky`/`RLeaky` dùng `mem > threshold`. Tại đúng biên sẽ lệch 1 spike, và vì threshold ở scale thô (`mem_fp`), biên này xảy ra khá thường xuyên.
+
+### 4. Fold bias dùng `mean(bias)` → mất thông tin per-neuron
+
+`fold_bias_into_threshold` (`shd_mixed_precision.py:62-86`):
+```python
+bias_steady = b.mean().item() / (1 - beta)
+new_th  = th - bias_steady
+sd['layers.rlif1.recurrent.bias'].fill_(0.0)
+```
+- `rlif1.recurrent.bias` là **vector 256 phần tử**, nhưng bị gộp bằng `.mean()` → **mọi neuron dùng chung một giá trị DC**, phá hỏng bias riêng từng neuron. Đúng ra phải: `th_vec -= b_vec / (1 - beta)`.
+- Nhánh `layers.fc2.bias` (`line 76`) **không bao giờ chạy**, vì `net_builder.py:56-60` tạo `fc2` với `bias=False` → không tồn tại key `layers.fc2.bias`.
+- Comment nói "VHDL neuron core does not have a bias port" là **đã lỗi thời**: `VhdlGenerator` hiện truyền `w_rec_bias` xuống `Layer` (`vhdl_generator.py:103`) và `extract_fb_bias` đọc recurrent bias (`line 145-158`). Nghĩa là VHDL *có* cổng rec_bias, việc fold về 0 có thể là không cần thiết và làm sai lệch chủ đích.
+
+### 5. Threshold quantize ở hai scale khác nhau
+
+- `build_quant_snn` (`optimizer.py:719-721`) quantize threshold ở scale **`fp_dec`**.
+- Step 4 bake (`shd_mixed_precision.py:360`) cũng quantize threshold ở **`fp_dec`**.
+- `run_integer_emulation:115` và `VhdlGenerator:83` quantize threshold ở scale **`mem_fp`**.
+
+Vì membrane so sánh trực tiếp với threshold, threshold phải ở cùng scale `mem_fp`. Ở đây `QuantSNN` dùng `fp_dec` → resolution khác hardware, gây lệch điểm fire giữa QuantSNN và VHDL/emulation.
+
+## Ảnh hưởng tới `spikerplus`
+
+Các điểm trên **không chỉ là lỗi của tutorial** — chúng nằm trong chính package:
+
+- `optimizer.py`: `QuantSNN.forward` / `quantize` và `build_quant_snn` định nghĩa ngữ nghĩa số nguyên "chuẩn", nhưng không áp `weight_shift` và quantize threshold sai scale → mọi kết quả sensitivity scan / grid search đều ước lượng **lạc quan hơn hardware thật**.
+- `vhdl_generator.py`: dùng `weight_shift = max(0, ...)` và threshold scale `mem_fp` — đây là phía "đúng hardware", nhưng khác `QuantSNN`.
+- `net_builder.py`: `fc*` tạo với `bias=False` khiến logic fold bias trong tutorial vô hiệu ở nhánh fc2.
+
+Tức là `QuantSNN` (dùng để chọn cấu hình mixed-precision) và `VHDL` (dùng để deploy) **đang mô hình hoá hai thứ khác nhau**. Đây là gốc rễ khiến kết quả emulation/VHDL thấp hơn baseline nhiều.
+
+## Đề xuất bước tiếp theo
+
+Tôi khuyến nghị **chốt một "ngữ nghĩa số nguyên chuẩn" duy nhất** rồi cho cả `QuantSNN`, `run_integer_emulation` và `VHDL` bám theo. Cụ thể cần thống nhất:
+1. `weight_shift = max(0, fp_dec - mem_fp)` — áp ở **cả ba** (hiện emulation thiếu `max(0,...)`).
+2. Leak dùng round-half hoặc mô phỏng đúng công thức nhân thay vì `>>`.
+3. Fire `>` cho khớp snnTorch.
+4. Threshold luôn quantize ở `mem_fp`.
+5. Fold bias per-neuron (vector), hoặc bỏ fold nếu VHDL đã hỗ trợ rec_bias.
+
+Bạn muốn tôi:
+- (a) **sửa `run_integer_emulation`** trong tutorial để khớp VHDL, rồi so lại acc?
+- (b) **sửa `QuantSNN`/`build_quant_snn`** trong `optimizer.py` cho khớp ngữ nghĩa VHDL (ảnh hưởng rộng, cần test lại grid search)?
+- (c) viết một script nhỏ so sánh 3 đường trên cùng `sd` + `best_config` để khoanh vùng lệch trước khi sửa?
+
+Tôi khuyên bắt đầu bằng (c) để có bằng chứng định lượng, rồi mới sửa. Bạn chọn hướng nào?
+
+đã thực hiện phương án c, file được tạo ra compare_3_paths.py
+lệnh AI yêu cầu: python Tutorials/6_shd/compare_3_paths.py
+
+kết quả chạy: === A QuantSNN  vs  B int-emu (as-is) ===
+  L0 spikes: mismatched=160314/3276800 (4.892%)
+  L1 spikes: mismatched=41963/256000 (16.392%)
+  L0 mem: max|Δ|=996 mean|Δ|=139.20 (A max=31, B max=1004)
+  L1 mem: max|Δ|=138 mean|Δ|=19.28 (A max=31, B max=71)
+
+=== A QuantSNN  vs  B' int-emu (shift fixed) ===
+  L0 spikes: mismatched=160314/3276800 (4.892%)
+  L1 spikes: mismatched=41963/256000 (16.392%)
+  L0 mem: max|Δ|=996 mean|Δ|=139.20 (A max=31, B max=1004)
+  L1 mem: max|Δ|=138 mean|Δ|=19.28 (A max=31, B max=71)
+
+=== B' int-emu (shift fixed)  vs  C VHDL ===
+  L0 spikes: mismatched=357975/3276800 (10.925%)
+  L1 spikes: mismatched=5024/256000 (1.962%)
+  L0 mem: max|Δ|=1028 mean|Δ|=81.65 (A max=1004, B max=1023)
+  L1 mem: max|Δ|=143 mean|Δ|=20.95 (A max=71, B max=0)
+
+=== A QuantSNN  vs  C VHDL ===
+  L0 spikes: mismatched=359203/3276800 (10.962%)
+  L1 spikes: mismatched=40655/256000 (15.881%)
+  L0 mem: max|Δ|=992 mean|Δ|=101.34 (A max=31, B max=1023)
+  L1 mem: max|Δ|=32 mean|Δ|=15.23 (A max=31, B max=0)
+
+=== Readout accuracy on this batch ===
+  A QuantSNN          : 73.44%
+  B  int-emu (as-is)  : 26.56%
+  B' int-emu (fixed)  : 26.56%
+  C  VHDL semantics   : 9.38%
+
+Interpretation: a large A-vs-B gap with B' close to A means the max(0, fp_dec-mem_fp) shift is the dominant bug. A residual B'-vs-C gap points at leak (>> floor), fire (>= vs >), or threshold scale.
+
+AI phân tích kết quả và đưa ra phương án:
+3 phát hiện chính
+1. Fix shift max(0, fp_dec-mem_fp) là NO-OP trong config này.
+B và B’ giống nhau bit-for-bit (mọi dòng đều trùng). Nguyên nhân: fp_dec=8, mem_fp = max(1, 11-1-5)=5 (L0) và max(1,12-1-5)=6 (L1). Vì fp_dec > mem_fp ở cả hai layer, max(0, fp-mfp) == fp-mfp. ⇒ Nghi phạm #1 (shift) bị loại bỏ cho cấu hình này. Đoạn “Interpretation” ở cuối script không còn áp dụng.
+2. Cột mem max|Δ| bị lẫn đơn vị — số 996 gây hiểu nhầm.
+Report so sánh A.mem (real, scale 1) với B.mem (int, scale 2^mem_fp) mà không quy đổi:
+L0: A max=31 → nhân 2^5=32 ≈ 992, mà B max=1004. ⇒ L0 khớp trong đơn vị thực (~1.2% lệch).
+L1: A max=31 → kỳ vọng 31×2^6≈1984, nhưng B max=71. ⇒ L1 lệch ~28 lần, không thể giải thích bằng scale.
+Tức là membrane L0 thực ra gần như trùng; L1 membrane của B nhỏ hơn hẳn. Đây là manh mối cụ thể nhất. (Cần verify bằng cách normalize về đơn vị thực trước khi so.)
+3. Divergence thật nằm ở tầng “fire”, không phải tầng “mem”.
+Spike mismatch L1 = 16.4% và acc sụp 73% → 27% → 9%. Xu hướng đơn điệu: model càng “hardware-like” thì càng mất accuracy. Đáng chú ý C (VHDL) tệ nhất (9.38%) — nhưng C chỉ là bản Python mô phỏng lại VHDL (run_path_c), không phải VHDL thật, nên có thể chính reimplementation này có lỗi.
+Xếp hạng nghi phạm (sau khi loại shift)
+Leak >> (mem >> k cho mem âm → floor về −∞) — sai số tích lũy 200 bước, đủ gây 16% spike mismatch.
+Fire >= vs > — lệch 1 spike ở biên, biên xuất hiện thường xuyên do threshold thô.
+Threshold sai scale: A quantize threshold ở fp_dec (res 2⁻⁸), B ở mem_fp (res 2⁻⁵) → 8× thô hơn → fire lệch.
+L1 (fc2/lif2) weight shift — giải thích trực tiếp việc L1 mem lệch 28×.
+Phương án triển khai
+Tôi đề xuất 3 giai đoạn, làm từ rẻ → đắt, mỗi bước có bằng chứng định lượng:
+Giai đoạn 1 — Khoanh vùng chính xác (mở rộng compare_3_paths.py)
+Đây là mở rộng của option (c), chưa đụng vào package:
+Normalize mem về đơn vị thực (mem_int / 2^mem_fp) trước khi so → loại bỏ nhiễu scale, thấy divergence thật.
+Sweep từng fix độc lập thay vì chỉ fix_shift: chạy B với fix_leak=True riêng, fix_fire=True riêng, fix_threshold_scale=True riêng. Cái nào kéo B về gần A nhất ⇒ đó là thủ phạm chính.
+Thêm đối chiếu riêng cho L1 để xác nhận giả thuyết 28×.
+Giai đoạn 2 — Sửa (chọn a hay b theo kết quả Giai đoạn 1)
+Nếu 1 fix duy nhất đưa B sát A ⇒ sửa run_integer_emulation trong tutorial (option a) + đồng bộ QuantSNN cho khớp → đủ để chốt ngữ nghĩa.
+Nếu nhiều fix cùng cần và QuantSNN là bên sai ⇒ sửa QuantSNN/build_quant_snn trong optimizer.py (option b, ảnh hưởng rộng — phải chạy lại grid search).
+Làm rõ C: vì C là reimplementation, cần đối chiếu run_path_c với vhdl_generator.extract_weights/init_layer để chắc C không tự gây lỗi.
+Giai đoạn 3 — Re-validate
+Sau khi QuantSNN ≈ VHDL (ít nhất trên batch chẩn đoán), chạy lại shd_mixed_precision.py để xác nhận config mixed-precision được chọn đúng theo ngữ nghĩa hardware.
+Đề xuất
+Bắt đầu ngay Giai đoạn 1 — nó rẻ, không rủi ro, và sẽ chỉ đích danh thủ phạm thay vì đoán. Tôi có thể mở rộng compare_3_paths.py để:
+thêm fix_leak / fix_fire / fix_threshold_scale như các toggle riêng,
+in bảng sweep “fix nào → mismatch còn bao nhiêu”,
+normalize mem khi so.
+Bạn muốn tôi triển khai Giai đoạn 1 luôn không? Hay bạn muốn tôi đi thẳng vào fix một nghi phạm cụ thể (ví dụ leak >>) để thử nhanh trước?
+
+người dùng : đồng ý triển khai theo đề xuất của AI
+triển khai giai đoạn 1:
+kết quả giai đoạn 1: Running PATH A (QuantSNN baked_net)...
+Running PATH C (VHDL semantics)...
+
+=== A QuantSNN  vs  B int-emu (as-is) ===
+  L0 spikes: mismatched=160314/3276800 (4.892%)
+  L1 spikes: mismatched=41963/256000 (16.392%)
+  L0 mem (real units): max|Δ|=31.125 mean|Δ|=4.350 (A max=0.97, B max=31.38)
+  L1 mem (real units): max|Δ|=2.156 mean|Δ|=0.301 (A max=0.48, B max=1.11)
+
+=== B int-emu (as-is)  vs  C VHDL ===
+  L0 spikes: mismatched=357975/3276800 (10.925%)
+  L1 spikes: mismatched=5024/256000 (1.962%)
+  L0 mem (real units): max|Δ|=32.125 mean|Δ|=2.552 (A max=31.38, B max=31.97)
+  L1 mem (real units): max|Δ|=2.234 mean|Δ|=0.327 (A max=1.11, B max=0.00)
+
+=== A QuantSNN  vs  C VHDL ===
+  L0 spikes: mismatched=359203/3276800 (10.962%)
+  L1 spikes: mismatched=40655/256000 (15.881%)
+  L0 mem (real units): max|Δ|=31.000 mean|Δ|=3.167 (A max=0.97, B max=31.97)
+  L1 mem (real units): max|Δ|=0.500 mean|Δ|=0.238 (A max=0.48, B max=0.00)
+
+=== Stage 1 sweep: spike mismatch vs A (both layers) ===
+  B  baseline (as-is)             :  5.726%  (202277/3532800)
+  B+ leak fix                     :  4.175%  (147499/3532800)
+  B+ fire fix                     :  5.721%  (202101/3532800)
+  B+ threshold-scale fix          :  5.726%  (202277/3532800)
+  B+ leak+fire                    :  4.253%  (150254/3532800)
+  B+ leak+fire+thr (all fixes)    :  4.253%  (150254/3532800)
+
+=== Readout accuracy on this batch ===
+  A QuantSNN          : 73.44%
+  B  baseline (as-is)             : 26.56%
+  B+ leak fix                     : 71.88%
+  B+ fire fix                     : 28.12%
+  B+ threshold-scale fix          : 26.56%
+  B+ leak+fire                    : 70.31%
+  B+ leak+fire+thr (all fixes)    : 70.31%
+  C  VHDL semantics   : 9.38%
+
+Smallest mismatch: 'B+ leak fix' at 4.175%. The fix that moves B closest to A is the dominant divergence; if no single fix closes the gap, the bug is upstream (weight/threshold scale) rather than in the leak/fire/threshold logic.
+
+lệnh AI yêu cầu: $ python -c "import torch; sd=torch.load('results_final_v5/final_weights.pt',map_location='cpu'); [print(k, round(float(v),8)) for k,v in sd.items() if 'beta' in k or 'threshold' in k]"
+
+kết quả lệnh:
+layers.rlif1.threshold 0.59392864
+layers.rlif1.beta 0.95381451
+layers.lif2.threshold 0.59375
+layers.lif2.beta 1.00021493
+
+thay đổi 2
+Xong. Call site `fold_bias_into_threshold(sd)` đã được bỏ (chỉ còn định nghĩa hàm và dòng comment giải thích — không còn nơi gọi). Tất cả sửa đổi đã hoàn tất và sạch.
+
+## Tóm tắt thay đổi
+
+### `spiker/spikerplus/optimizer.py` (sửa gốc — khớp ngữ nghĩa phần cứng)
+- Thêm `QuantSNN._hw_beta_shift(beta)` — dùng **đúng công thức** `int(abs(log2(1-beta)))` của `VhdlGenerator.pow2_shift`.
+- Thêm `QuantSNN.snap_beta_to_hardware()` — ép mọi `beta` về dạng PoT `1-2^-k` mà VHDL thực dùng, gọi ở đầu `forward()`. Nhờ đó QAT học theo đúng động học leak của FPGA, thay vì beta float lệch ~0.016 như trước.
+- (Bản `getattr` thay `hasattr` để tránh lỗi type checker "Tensor not callable".)
+
+### `Tutorials/6_shd/shd_mixed_precision.py`
+- **Beta trong `run_integer_emulation`**: dùng cùng công thức floor + clamp khi `1-beta <= 0` (hết crash `math domain error` với `lif2.beta=1.0002`).
+- **Bake (Step 4)**: threshold quantize tại `mem_fp` thay vì `fp_dec` (khớp emulation + VHDL); beta snap PoT đúng như `pow2_shift`; `torch.save(sd, final_weights_path)` sau khi bake để file phản ánh giá trị phần cứng thật.
+- **Bỏ `fold_bias_into_threshold`** (item D): VHDL đã có cổng `w_rec_bias` và emulation dùng `recurrent.bias`; fold cũ dùng `b.mean()` vào threshold scalar làm mất bias per-neuron.
+
+## Cần làm trước khi chạy lại
+Xóa artifact cũ để Step 2/3 không `resume` bỏ qua sửa đổi:
+- `results_final_v5/stage2_ptq_config.json`
+- `results_final_v5/final_weights.pt`
+
+rồi chạy `python Tutorials/6_shd/shd_mixed_precision.py`.
+
+## Validation
+- Kiểm tra diagnostics: các sửa đổi của tôi không phát sinh lỗi mới. Các lỗi còn lại trong cả hai file (`prev_layer` possibly unbound, `matplotlib` unresolved, `SHD` dataset typing, `dict → int`…) là **có sẵn từ trước**, không liên quan tới thay đổi này.
+- **Chưa chạy được end-to-end**: terminal sandbox không chạy được Python (`libasound.so.2` của zed-editor trong WSL). Bạn cần tự chạy để xác nhận QuantSNN ≈ emulation ≈ VHDL.
+
+## Giới hạn còn lại (đã nêu ở Stage 1)
+Ngay cả sau khi snap beta PoT, `QuantSNN` leak bằng **nhân float** `mem*(1-2^-k)` còn hardware leak bằng **dịch bit** `mem-(mem>>k)`; hai phép chỉ khớp khi `mem` chia hết `2^k`. Đây là mismatch làm tròn ≤1 LSB, **không thể xóa hoàn toàn** nếu không đổi `QuantSNN.forward` sang mô phỏng mem số nguyên. Muốn bit-exact tuyệt đối thì cần thêm bước đó — bạn có muốn tôi làm luôn không?
+
+Đồng ý với phương án của AI
+AI thực hiện:
+Lỗi leak k=0 (bug thật, ảnh hưởng pipeline chính):
+Khi beta ≈ 1.0 (layer lif2), shift k = 0, nên mem -= (mem >> 0) = mem - mem = 0 → xoá sạch membrane mỗi bước. QuantSNN._hw_forward có guard if k > 0 nên đúng, còn hai nơi khác thì không:
+Tutorials/6_shd/shd_mixed_precision.py (run_integer_emulation, dòng 149–150): đã thêm guard if k0 > 0 / if k1 > 0.
+Tutorials/6_shd/compare_3_paths.py (run_path_c, dòng 324–325): cùng bug, đã thêm guard.
+Sửa thêm cho khớp ngữ nghĩa hardware:
+run_integer_emulation: đổi fire mem >= th → mem > th (khớp _hw_forward và VHDL).
+validate_hw_exact.py: sửa bug hiển thị (biến x bị gán lại trước khi in x.size, gây ra con số “138%” vô nghĩa).
+Điều tra còn dang dở (chưa fix xong)
+Tôi chạy diag_c.py để so internals giữa A_int (QuantSNN._hw_forward) và C (run_path_c). Kết quả:
+rlif1 threshold
+lif2 threshold
+A_int
+19 (đúng, 0.5939 × 2⁵)
+38 (đúng, 0.59375 × 2⁶)
+C
+2047 (bão hoà)
+4095 (bão hoà)
+Weights, shift, mfp thì khớp. Khác biệt thực sự nằm ở threshold: C bị bão hoà ở mức bit-limit thay vì giá trị đúng, khiến layer 0 fire quá nhiều → membrane bão hoà → accuracy sụp còn 9.38%. Đây là nghi vấn double-scaling trong VhdlGenerator.init_layer / run_path_c.
+
+cập nhật mới:
+## Đã xác nhận: threshold bị scale 2 lần
+
+Nguyên nhân chính xác nằm ở **`spiker/spikerplus/vhdl/layer.py:65`**, trong `Layer.__init__`:
+
+```python
+self.v_th = fixed_point_array(v_th, bitwidth, fp_decimals)   # conv_type mặc định = "unsigned"
+```
+
+### Chuỗi double-scaling
+
+`init_layer` (`vhdl_generator.py:83`) **đã quantize threshold ở scale `mem_fp`**:
+```python
+th_int = fixed_point_array(th_float, neurons_bw, mem_fp, conv_type="signed")  # → 19 (rlif1)
+return Layer(..., v_th=th_int, bitwidth=neurons_bw, fp_decimals=fp_dec, ...)
+```
+
+Rồi `Layer` **quantize lại lần nữa**, lần này ở scale `fp_decimals` (= `fp_dec` = 8) và với **`conv_type` mặc định `"unsigned"`**:
+
+| layer | `th_int` (mem_fp) | `Layer` tính lại | clamp (unsigned) | quan sát |
+|---|---|---|---|---|
+| `rlif1` | 19 | `19 × 2⁸ = 4864` | `2¹¹−1 = 2047` | **2047** ✓ |
+| `lif2` | 38 | `38 × 2⁸ = 9728` | `2¹²−1 = 4095` | **4095** ✓ |
+
+Số khớp chính xác. Chú ý `fixed_point_array` standalone trả đúng 19/38 (đã test), nên lỗi **không** nằm ở `Quantizer.fixed_point` hay `fixed_point_array` — mà ở việc `Layer` quantize lại một giá trị đã là số nguyên.
+
+### Bất đối xứng củng cố kết luận
+
+Trong cùng `Layer.__init__`, **weights được gán thẳng** (`self.w_exc = w_exc`, dòng 61, không re-quantize) vì `init_layer` đã truyền `ff_w_int` đã lượng tử. Chỉ riêng `v_th` bị re-quantize → đây là bug, không phải thiết kế.
+
+### Phạm vi ảnh hưởng
+
+Không chỉ path C (diagnostic): **VHDL sinh ra cũng dùng `layer.v_th`** trực tiếp, nên threshold trong hardware thực cũng bị bão hoà 2047/4095 thay vì 19/38 → layer 0 fire sai → đây là **bug thật của cả pipeline VHDL**, không phải artifact chẩn đoán như tôi nghi ban đầu.
+
+### Đề xuất fix (chọn 1)
+
+**Option A — sửa tại `layer.py` (đúng gốc, an toàn nhất):** không re-quantize `v_th` nữa; nó đã ở dạng int tại `mem_fp`:
+```python
+self.v_th = np.asarray(v_th, dtype=np.int64)
+```
+
+**Option B — sửa tại `init_layer`:** truyền raw float threshold và để `Layer` quantize, nhưng phải đổi `Layer` nhận scale `mem_fp` (không có sẵn) → phức tạp hơn, dễ vỡ call site khác (`from_json`).
+
+Tôi nghiêng về **Option A** vì giữ nguyên hợp đồng "threshold đã được `init_layer` đưa về `mem_fp`", đồng bộ với cách weights đang được xử lý.
+
+Bạn muốn tôi áp dụng Option A rồi chạy lại `diag_c.py` + `validate_hw_exact.py` để xác nhận `th = 19/38` và C hết bão hoà không?
+người dùng: đồng ý option
+
+AI:
+Smoke-test thành công và đã kiểm tra xong `6_shd_mixed_precision.py`.
+
+## Kết quả smoke-test `VhdlGenerator.generate()`
+
+Command: `.venv/bin/python Tutorials/6_shd/smoke_vhdl.py`
+
+```
+generate() OK. code length = 10366 chars
+write_vhdl() OK. 50 entries in results_final_v5/SpikerSHD_VHDL_smoke
+  vhd files: 50; sample: ['add_sub.vhd', 'addr_converter.vhd', 'and_mask.vhd', 'barrier.vhd', 'barrier_cu.vhd']
+```
+
+→ Đổi `Layer.v_th` **không làm vỡ** bước sinh VHDL: `generate(functional=True, interface=True)` và `write_vhdl()` đều chạy trơn, xuất đủ 50 file `.vhd` như pipeline thật (dòng 406 của tutorial).
+
+## Kiểm tra `6_shd_mixed_precision.py`
+
+Diagnostics trên file này: **không có lỗi nào liên quan tới các thay đổi của chúng ta**. Tất cả đều là vấn đề **có sẵn từ trước**:
+
+| Loại | Vị trí | Ghi chú |
+|---|---|---|
+| error | `matplotlib` unresolved (L202, 204) | thiếu package trong môi trường lint |
+| error | SHD dataset typing (L265-267), `dict→int` (L270) | typing torchvision, pre-existing |
+| error | `None` not subscriptable (L366-367) | `recurrent.bias` typing |
+| warning | import un-sorted / unused (`QuantSNN` L25, `surrogate` L19) | pre-existing |
+| warning | `info()` on root logger (L74,85,92,198) | pre-existing style |
+| warning | `int()` cast redundant (L115), `first_batch` unused (L124) | pre-existing |
+
+Không có gì mới phát sinh. Hai fix trước đó (`run_integer_emulation` leak-guard + fire `>`) không tạo diagnostic nào.
+
+## Tổng kết cả phiên
+
+Các thay đổi đã hoàn tất và được validate:
+
+- `spiker/spikerplus/vhdl/layer.py` — bỏ double-quantize `v_th` (fix gốc).
+- `Tutorials/6_shd/shd_mixed_precision.py` — leak guard `k>0`, fire `>`, bỏ fold_bias.
+- `Tutorials/6_shd/compare_3_paths.py` — leak guard `k>0`.
+- `Tutorials/6_shd/validate_hw_exact.py` — sửa bug hiển thị.
+
+Bằng chứng: `A_int` vs `C` **bit-exact** (spike mismatch 0%, mem max|Δ|=0.0), accuracy C = 76.56% = A_int; VHDL generate/write thành công.
+
+Đã hoàn thành toàn bộ task trong history.txt

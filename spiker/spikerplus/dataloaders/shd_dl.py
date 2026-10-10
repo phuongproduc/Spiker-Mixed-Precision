@@ -65,8 +65,8 @@ class ShdDL:
 			# Transform TRAIN: thêm augmentation theo trục thời gian
 			train_list = [
 				Jitter(max_shift=1),
-				TimeWarp(scale_range=(0.8, 1.2)),
-				RandomErasing(erase_prob=0.1, erase_len=5),
+				TimeWarp(scale_range=(0.9, 1.1)),
+				RandomErasing(erase_prob=0.05, erase_len=3),
 				tonic.transforms.ToFrame(
 					sensor_size = tonic.datasets.hsd.SHD.sensor_size,
 					n_time_bins = num_steps

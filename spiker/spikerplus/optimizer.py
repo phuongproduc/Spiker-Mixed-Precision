@@ -10,6 +10,10 @@ def round_pow2(x):
     if x <= 0: return 0.0
     return 2.0 ** round(math.log2(x))
 
+
+class _HwUnsupported(Exception):
+    """Raised when the integer (hardware) forward cannot model a neuron type."""
+
 def _layer_key(name: str) -> str:
     """Map tên layer/parameter (vd: 'fc1.weight', 'rlif1.threshold') sang 'layer_X'.
 
@@ -99,6 +103,12 @@ class QuantSNN(SNN):
         self.layer_configs = layer_configs
         self.quantizer = Quantizer(stochastic=stochastic)
         self.mem_quant_enabled = True  # Instance attribute instead of class attribute
+        # Bit-accurate integer-membrane evaluation. When enabled AND the module is
+        # in eval mode (not training), forward() runs the exact integer recurrence
+        # the FPGA implements (mem shifted leak, max(0,..) weight shift, fire >,
+        # threshold at mem_fp). During training we keep the differentiable float
+        # path with STE so QAT still works.
+        self.hw_exact = True
         # KHÔNG wrap ở đây! Wrap sau khi load_state_dict() trong build_quant_snn
 
     def _get_layer_key(self, layer_name):
@@ -108,8 +118,163 @@ class QuantSNN(SNN):
                 return f"layer_{idx}"
         raise ValueError(f"Layer {layer_name} not found")
 
-    def forward(self, input_spikes):
+    @staticmethod
+    def _hw_beta_shift(beta):
+        """Shift bit k cho leak, GIỐNG HỆT VhdlGenerator.pow2_shift.
+
+        Hardware leak: mem <- mem - (mem >> k)  <=>  beta_hw = 1 - 2^-k.
+        VhdlGenerator.pow2_shift dùng int(abs(log2(1-beta))) (floor), nên
+        QuantSNN phải dùng cùng công thức để beta train == beta deploy.
+        """
+        value = 1.0 - float(beta)
+        if value <= 0:
+            return 0
+        return int(abs(math.log2(value)))
+
+    def snap_beta_to_hardware(self):
+        """Ép mọi beta về dạng PoT 1-2^-k mà VHDL thực sự dùng.
+
+        QAT chỉ train weights (beta bị freeze), nên snap beta trong forward là
+        an toàn và làm cho leak của QuantSNN khớp phần cứng (sai số còn lại chỉ
+        là làm tròn floor <= 1 LSB, thay vì lệch 2^-k do beta float).
+        """
+        for layer in self.layers:
+            if "fc" in layer or "drop" in layer:
+                continue
+            beta = getattr(self.layers[layer], "beta", None)
+            if beta is None:
+                continue
+            k = self._hw_beta_shift(float(beta))
+            with torch.no_grad():
+                beta.fill_(1.0 - 2.0 ** (-k))
+
+    @staticmethod
+    def _neuron_prefix(layer):
+        m = re.match(r'[a-z]+', layer)
+        return m.group(0) if m else ""
+
+    @staticmethod
+    def _floor_shift(v, s):
+        """Arithmetic right shift for signed ints (floor toward -inf), matching
+        VHDL `shift_right` and numpy `>>` on negative values."""
+        if s <= 0:
+            return v
+        return torch.div(v, (2 ** s), rounding_mode="floor")
+
+    def _hw_forward(self, input_spikes):
+        """Bit-accurate integer-membrane forward, mirroring VHDL / emulation.
+
+        Only used at eval time (no gradients). Raises _HwUnsupported for neuron
+        models whose integer semantics are not implemented, so forward() can fall
+        back to the (differentiable) float path.
+        """
+        supported = {"if", "lif", "rif", "rlif"}
         self.reset()
+        dev = input_spikes.device
+        T, B = input_spikes.shape[0], input_spikes.shape[1]
+
+        cfg_i, mem, spk = {}, {}, {}
+        n_cur = None
+        for layer in self.layers:
+            if "drop" in layer:
+                continue
+            L = self.layers[layer]
+            if "fc" in layer:
+                n_cur = int(L.weight.shape[0])
+                continue
+            pre = self._neuron_prefix(layer)
+            if pre not in supported:
+                raise _HwUnsupported(pre)
+            ln = _layer_key(layer)
+            cfg = self.layer_configs[ln]
+            fp = cfg["fp_dec"]
+            mfp = self._mem_fp_dec(cfg)
+            n = n_cur
+            th_i = torch.round(L.threshold.detach() * (2 ** mfp)).to(torch.int64).reshape(-1)
+            if th_i.numel() == 1:
+                th_i = th_i.expand(n)
+            cfg_i[layer] = dict(
+                fp=fp, mfp=mfp, shift=max(0, fp - mfp), bw=cfg["neurons_bw"],
+                th=th_i, k=(self._hw_beta_shift(float(L.beta)) if hasattr(L, "beta") else 0),
+                reset=L.reset_mechanism, rec=(pre in ("rif", "rlif")), pre=pre,
+            )
+            mem[layer] = torch.zeros((B, n), dtype=torch.int64, device=dev)
+            spk[layer] = torch.zeros((B, n), dtype=torch.int64, device=dev)
+
+        # Integer weights (already-quantized values; round is a no-op post-bake).
+        wq = {}
+        for layer in self.layers:
+            if "drop" in layer:
+                continue
+            L = self.layers[layer]
+            if "fc" in layer:
+                fp = self.layer_configs[_layer_key(layer)]["fp_dec"]
+                wq[layer] = torch.round(L.weight.detach() * (2 ** fp)).to(torch.int64)
+                if getattr(L, "bias", None) is not None:
+                    wq[layer + "\x00b"] = torch.round(L.bias.detach() * (2 ** fp)).to(torch.int64)
+            elif cfg_i[layer]["rec"]:
+                fp = cfg_i[layer]["fp"]
+                wq[layer + "\x00rw"] = torch.round(L.recurrent.weight.detach() * (2 ** fp)).to(torch.int64)
+                if getattr(L.recurrent, "bias", None) is not None:
+                    wq[layer + "\x00rb"] = torch.round(L.recurrent.bias.detach() * (2 ** fp)).to(torch.int64)
+
+        xi = input_spikes.to(torch.int64)
+        prev_layer = None
+        for step in range(T):
+            first = True
+            cur = {}
+            for layer in self.layers:
+                if "drop" in layer:
+                    continue
+                if "fc" in layer:
+                    src = xi[step] if first else spk[prev_layer]
+                    c = src @ wq[layer].t()
+                    b = wq.get(layer + "\x00b")
+                    if b is not None:
+                        c = c + b
+                    cur[layer] = c
+                    first = False
+                else:
+                    ci = cfg_i[layer]
+                    m = mem[layer]
+                    if ci["k"] > 0:
+                        m = m - self._floor_shift(m, ci["k"])
+                    c = cur[prev_layer]
+                    if ci["rec"]:
+                        c = c + spk[layer] @ wq[layer + "\x00rw"].t()
+                        rb = wq.get(layer + "\x00rb")
+                        if rb is not None:
+                            c = c + rb
+                    m = m + self._floor_shift(c, ci["shift"])
+                    lim = 2 ** (ci["bw"] - 1)
+                    m = torch.clamp(m, -lim, lim - 1)
+                    th = ci["th"]
+                    s = (m > th).to(torch.int64)
+                    if ci["reset"] == "subtract":
+                        m = m - s * th
+                    elif ci["reset"] == "zero":
+                        m = torch.where(s > 0, torch.zeros_like(m), m)
+                    mem[layer] = m
+                    spk[layer] = s
+                    # Expose float views (real units) so readout/record work.
+                    self.mem[layer] = m.to(torch.float32) / (2 ** ci["mfp"])
+                    self.spk[layer] = s.to(torch.float32)
+                prev_layer = layer
+                if "fc" not in layer:
+                    self.record(layer)
+        self.stack_rec()
+
+    def forward(self, input_spikes):
+        if self.hw_exact and not self.training:
+            try:
+                return self._hw_forward(input_spikes)
+            except _HwUnsupported:
+                logging.warning(
+                    "QuantSNN.hw_exact: integer forward not implemented for this "
+                    "neuron model; falling back to float path."
+                )
+        self.reset()
+        self.snap_beta_to_hardware()
         cur = {}
         for step in range(input_spikes.shape[0]):
             first = True
@@ -457,7 +622,9 @@ class Optimizer(Trainer, NetBuilder):
                     self.build_quant_snn(test_cfg)
                     _, acc = self.evaluate(dataloader)
 
-                    individual_acc = min(layer_results[ln1][4], layer_results[ln2][4])  # worst case
+                    def _acc_at(ln, bw):
+                        return layer_results[ln].get(bw, min(layer_results[ln].values()))
+                    individual_acc = min(_acc_at(ln1, 4), _acc_at(ln2, 4))  # worst case
                     interaction_loss = (ref_acc - acc) - (ref_acc - individual_acc)
 
                     pair_key = f"{ln1}+{ln2}"
